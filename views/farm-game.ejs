@@ -1,0 +1,1135 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="csrf-token" content="<%= typeof csrfToken !== 'undefined' ? csrfToken : '' %>">
+<title>我的农场</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=20261225-logo5">
+<link rel="alternate icon" href="/favicon.ico?v=20261225-logo5">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png?v=20261225-logo5">
+<script src="/js/telegram-web-app.js"></script>
+<style nonce="<%= typeof nonce !== 'undefined' ? nonce : '' %>">
+:root {
+  --glass: rgba(255, 255, 255, 0.62);
+  --glass-strong: rgba(255, 255, 255, 0.82);
+  --glass-soft: rgba(255, 255, 255, 0.44);
+  --border: rgba(255, 255, 255, 0.88);
+  --border-subtle: rgba(45, 76, 68, 0.08);
+  --rim: inset 0 1px 0 rgba(255, 255, 255, 0.95), inset 0 0 0 0.5px rgba(45, 76, 68, 0.04);
+  --shadow: 0 10px 28px rgba(45, 76, 68, 0.11), 0 2px 8px rgba(45, 76, 68, 0.05);
+  --text: #22322e;
+  --muted: rgba(34, 50, 46, 0.64);
+  --faint: rgba(34, 50, 46, 0.48);
+  --jade-1: #5da18b;
+  --jade-2: #448372;
+  --mist-1: #6da3b0;
+  --mist-2: #4f8594;
+  --gold-1: #f5d896;
+  --gold-2: #e3b55a;
+  --sans: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+body {
+  font-family: var(--sans);
+  background-color: #e9eff0;
+  min-height: 100vh;
+  min-height: 100dvh;
+  color: var(--text);
+  padding: max(16px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) calc(112px + env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+  overflow-x: clip;
+  -webkit-font-smoothing: antialiased;
+}
+/* 固定背景层（避开 background-attachment: fixed 在 Firefox 的逐帧重绘卡顿） */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(237, 243, 249, 0.04) 55%, rgba(190, 212, 195, 0.14) 100%),
+    #e9eff0 url('/img/farm/bg.jpg?v=6') center top/cover no-repeat;
+  transform: translateZ(0);
+}
+
+.head, .bar, .grid { max-width: 540px; margin-left: auto; margin-right: auto; }
+
+/* 顶部标题区 */
+.head {
+  text-align: center;
+  margin: 2px auto 14px;
+  position: relative;
+  z-index: 1;
+}
+.head-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.back-btn {
+  display: none;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #2f453f;
+  text-decoration: none;
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(12px) saturate(135%);
+  -webkit-backdrop-filter: blur(12px) saturate(135%);
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  padding: 6px 14px;
+  border-radius: 999px;
+  box-shadow: 0 4px 14px rgba(45, 76, 68, 0.09), var(--rim);
+  transition: transform 0.14s ease, background 0.14s ease;
+}
+.back-btn:hover { background: rgba(255, 255, 255, 0.85); transform: translateY(-1px); }
+.head-brand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+.farm-logo-badge {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.88), rgba(226, 239, 235, 0.72));
+  border: 1px solid rgba(255, 255, 255, 0.94);
+  box-shadow: 0 6px 18px rgba(34, 56, 54, 0.14), inset 0 1px 0 #fff;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+.farm-logo-badge svg { width: 22px; height: 22px; display: block; }
+.head h1 {
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: var(--text);
+  text-shadow: 0 1px 12px rgba(255, 255, 255, 0.88);
+  letter-spacing: 0.4px;
+}
+.head .sub {
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-top: 4px;
+  text-shadow: 0 1px 8px rgba(255, 255, 255, 0.8);
+}
+
+/* Vision Pearl 毛玻璃 Bento 状态卡 */
+.bar {
+  position: relative;
+  z-index: 1;
+  background: rgba(255, 255, 255, 0.74);
+  backdrop-filter: blur(12px) saturate(135%);
+  -webkit-backdrop-filter: blur(12px) saturate(135%);
+  border-radius: 24px;
+  padding: 12px;
+  margin-bottom: 16px;
+  box-shadow: var(--shadow), var(--rim);
+  border: 1px solid var(--border);
+  display: grid;
+  gap: 8px;
+}
+.bento-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.bento-stats-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.seed-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  background: var(--glass-soft);
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  padding: 7px 9px;
+  flex-wrap: nowrap;
+}
+.seed-pill {
+  flex: 1 1 0;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  border: 1px solid rgba(255, 255, 255, 0.88);
+}
+.seed-buy-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  line-height: 1;
+  color: #fff;
+  background: linear-gradient(135deg, var(--jade-1), var(--jade-2));
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  box-shadow: 0 3px 10px rgba(68, 131, 114, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.12s ease, filter 0.14s ease;
+}
+.seed-buy-btn:hover { filter: brightness(1.04); }
+.seed-buy-btn:active { transform: scale(0.96); }
+@media (max-width: 420px) {
+  .seed-strip { gap: 4px; padding: 6px 7px; }
+  .seed-pill { height: 30px; padding: 0 4px; font-size: 0.69rem; gap: 3px; }
+  .seed-pill strong { font-size: 0.74rem; }
+  .seed-pill-icon { width: 15px; height: 15px; }
+  .seed-buy-btn { height: 30px; padding: 0 9px; font-size: 0.69rem; }
+}
+@media (max-width: 390px) {
+  .actbar { padding: 5px; gap: 5px; }
+  .actbar .btn { padding: 10px 8px; font-size: 0.8rem; }
+}
+.seed-pill.dew {
+  background: rgba(226, 246, 239, 0.82);
+  color: #1f6b56;
+}
+.seed-pill.lotus {
+  background: rgba(255, 245, 214, 0.88);
+  color: #8a5a10;
+}
+.seed-pill.fert {
+  background: rgba(226, 242, 249, 0.88);
+  color: #265c73;
+}
+.fert-modal-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 14px 12px;
+  border-radius: 20px;
+  background: linear-gradient(165deg, rgba(235, 246, 250, 0.92), rgba(222, 240, 236, 0.65));
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  box-shadow: 0 6px 18px rgba(34, 56, 54, 0.06), inset 0 1px 0 #fff;
+}
+.fert-hero {
+  width: 68px;
+  height: 68px;
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.96);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 2rem;
+  box-shadow: 0 6px 16px rgba(34, 56, 54, 0.09);
+}
+.fert-hero img {
+  width: 52px;
+  height: 52px;
+  object-fit: contain;
+}
+.fert-crop-name {
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: var(--text);
+}
+.fert-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+.fert-tip {
+  font-size: 0.74rem;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.fert-submit {
+  width: 100%;
+  border: none;
+  border-radius: 999px;
+  padding: 10px 14px;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: #fff;
+  background: linear-gradient(135deg, var(--mist-1), var(--mist-2));
+  box-shadow: 0 5px 14px rgba(79, 133, 148, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  cursor: pointer;
+}
+.fert-submit:disabled {
+  background: rgba(45, 76, 68, 0.14);
+  color: var(--muted);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+.seed-pill strong {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+.stat-tile {
+  background: var(--glass-soft);
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.stat-tile.center { text-align: center; }
+.stat-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.stat-k { font-size: 0.71rem; color: var(--faint); font-weight: 600; }
+.stat-pill {
+  font-size: 0.64rem;
+  font-weight: 700;
+  color: #2f5e50;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid rgba(45, 76, 68, 0.08);
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.stat-v {
+  font-size: 1.08rem;
+  font-weight: 700;
+  color: var(--text);
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+.stat-v small {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--faint);
+}
+.stat-sub { font-size: 0.68rem; color: var(--muted); }
+
+/* 土地网格 */
+.grid {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+.plot {
+  position: relative;
+  padding: 14px 8px;
+  text-align: center;
+  min-height: 164px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  background: url('/img/farm/tile.png?v=6') center center/contain no-repeat;
+  filter: drop-shadow(0 12px 18px rgba(22, 42, 46, 0.2));
+  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), filter 0.2s ease;
+}
+.plot:hover:not(.locked):not(.taken) { transform: translateY(-2px); }
+.plot:active { transform: scale(0.97); }
+.plot.locked { filter: grayscale(0.8) brightness(0.78); cursor: not-allowed; }
+.plot.empty { opacity: 0.96; }
+.plot .icon { font-size: 3rem; line-height: 1; filter: drop-shadow(0 4px 4px rgba(60, 35, 10, 0.35)); }
+.plot img.icon {
+  position: absolute;
+  left: 50%;
+  bottom: 48%;
+  transform: translateX(-50%);
+  width: 82px;
+  height: 88px;
+  object-fit: contain;
+  object-position: center bottom;
+  display: block;
+  animation: lotusglow 3.6s ease-in-out infinite;
+}
+@keyframes lotusglow {
+  0%, 100% { filter: drop-shadow(0 4px 6px rgba(15, 23, 42, 0.18)) drop-shadow(0 0 8px rgba(253, 230, 138, 0.55)); }
+  50% { filter: drop-shadow(0 4px 8px rgba(15, 23, 42, 0.2)) drop-shadow(0 0 18px rgba(253, 224, 71, 0.85)); }
+}
+.plot .icon.sprout { transform-origin: bottom center; }
+.plot .nm { font-size: 0.8rem; margin-top: 8px; color: #fff; font-weight: 700; text-shadow: 0 1px 4px rgba(15, 23, 42, 0.72); }
+.plot .st { font-size: 0.72rem; margin-top: 4px; color: rgba(255, 255, 255, 0.94); font-weight: 600; text-shadow: 0 1px 3px rgba(15, 23, 42, 0.7); }
+.plot .badge {
+  position: absolute;
+  top: 8px;
+  left: 9px;
+  font-size: 0.65rem;
+  background: rgba(255, 255, 255, 0.88);
+  color: var(--text);
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  box-shadow: 0 2px 6px rgba(45, 76, 68, 0.1);
+  z-index: 2;
+}
+.plot.mature {
+  background: url('/img/farm/tile.png?v=6') center center/contain no-repeat;
+  animation: ripe 1.8s ease-in-out infinite;
+}
+@keyframes ripe {
+  0%, 100% { filter: drop-shadow(0 6px 12px rgba(15, 23, 42, 0.14)) drop-shadow(0 0 4px rgba(245, 158, 11, 0.25)); }
+  50% { filter: drop-shadow(0 8px 16px rgba(15, 23, 42, 0.16)) drop-shadow(0 0 16px rgba(245, 158, 11, 0.65)); }
+}
+.gbar {
+  position: absolute;
+  bottom: 12px;
+  left: 13%;
+  width: 74%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.56);
+  overflow: hidden;
+  z-index: 3;
+}
+.gbar > i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--jade-1), #8fd3be);
+  transition: width 0.5s ease;
+}
+.timer {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  white-space: nowrap;
+  font-size: 0.65rem;
+  font-weight: 700;
+  font-family: var(--mono);
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.90);
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  box-shadow: 0 2px 6px rgba(45, 76, 68, 0.1);
+}
+.timer.ripe {
+  color: #21614b;
+  background: rgba(232, 248, 240, 0.94);
+  border-color: rgba(68, 131, 114, 0.3);
+}
+
+.hidden { display: none !important; }
+
+/* 底部悬浮胶囊操作栏 */
+.actbar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(14px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  width: calc(100% - 28px);
+  max-width: 520px;
+  z-index: 20;
+  padding: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.76);
+  backdrop-filter: blur(12px) saturate(135%);
+  -webkit-backdrop-filter: blur(12px) saturate(135%);
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  box-shadow: 0 12px 32px rgba(45, 76, 68, 0.14), 0 2px 8px rgba(45, 76, 68, 0.06), var(--rim);
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+.btn {
+  flex: 1 1 0;
+  border: 1px solid rgba(255, 255, 255, 0.48);
+  border-radius: 999px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: #fff;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.12s ease, opacity 0.18s ease, filter 0.16s ease, box-shadow 0.16s ease;
+}
+.btn:active:not(:disabled) { transform: scale(0.97); }
+.btn:hover:not(:disabled) { filter: brightness(1.03); transform: translateY(-0.5px); }
+.btn.harvest {
+  color: #4f3507;
+  background: linear-gradient(135deg, var(--gold-1) 0%, var(--gold-2) 100%);
+  border-color: rgba(255, 255, 255, 0.65);
+  box-shadow: 0 5px 16px rgba(201, 147, 59, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+.btn.steal {
+  background: linear-gradient(135deg, var(--jade-1) 0%, var(--jade-2) 100%);
+  box-shadow: 0 5px 16px rgba(68, 131, 114, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.34);
+}
+.btn.mist {
+  background: linear-gradient(135deg, var(--mist-1) 0%, var(--mist-2) 100%);
+  box-shadow: 0 5px 16px rgba(79, 133, 148, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.34);
+}
+.btn.ghost {
+  background: rgba(255, 255, 255, 0.72);
+  color: #2f453f;
+  border: 1px solid rgba(45, 76, 68, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+.btn:disabled { opacity: 0.48; cursor: not-allowed; box-shadow: none; transform: none; }
+
+/* 未绑定卡片 */
+.unbound-card {
+  grid-column: 1 / -1;
+  background: var(--glass-strong);
+  backdrop-filter: blur(12px) saturate(135%);
+  -webkit-backdrop-filter: blur(12px) saturate(135%);
+  border: 1px solid var(--border);
+  border-radius: 24px;
+  padding: 28px 20px;
+  text-align: center;
+  box-shadow: var(--shadow), var(--rim);
+}
+.unbound-card h3 { font-size: 1.05rem; color: var(--text); margin-bottom: 8px; font-weight: 700; }
+.unbound-card p { font-size: 0.84rem; color: var(--muted); line-height: 1.65; margin-bottom: 16px; }
+.unbound-card a {
+  display: inline-block;
+  background: linear-gradient(135deg, var(--jade-1) 0%, var(--jade-2) 100%);
+  color: #fff;
+  text-decoration: none;
+  padding: 10px 24px;
+  border-radius: 999px;
+  font-size: 0.86rem;
+  font-weight: 600;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  box-shadow: 0 5px 16px rgba(68, 131, 114, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.34);
+}
+
+/* 邻居农场全屏视图 */
+.nfarm {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: none;
+  background: #e9eff0 url('/img/farm/bg.jpg?v=6') center top/cover no-repeat;
+  overflow-y: auto;
+  padding: 16px 14px 112px;
+}
+.nfarm.show { display: block; }
+.nfarm::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(237, 243, 249, 0.04) 55%, rgba(190, 212, 195, 0.14) 100%);
+}
+.nfarm .actbar { z-index: 51; }
+.plot.taken { filter: grayscale(0.6) brightness(0.7); cursor: not-allowed; animation: none; }
+.plot .ntag {
+  position: absolute;
+  top: 8px;
+  right: 9px;
+  font-size: 0.65rem;
+  background: rgba(255, 255, 255, 0.88);
+  color: #21614b;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  z-index: 2;
+}
+
+#toast {
+  position: fixed;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-16px);
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(12px) saturate(135%);
+  -webkit-backdrop-filter: blur(12px) saturate(135%);
+  color: var(--text);
+  padding: 10px 20px;
+  border-radius: 999px;
+  border: 1px solid rgba(93, 161, 139, 0.26);
+  font-size: 0.84rem;
+  font-weight: 600;
+  opacity: 0;
+  transition: all 0.24s ease;
+  z-index: 100;
+  pointer-events: none;
+  max-width: 88%;
+  text-align: center;
+  box-shadow: 0 10px 26px rgba(45, 76, 68, 0.14), inset 0 1px 0 #fff;
+}
+#toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+.loading {
+  grid-column: 1 / -1;
+  text-align: center;
+  color: var(--text);
+  padding: 46px;
+  font-size: 0.95rem;
+  font-weight: 600;
+  text-shadow: 0 1px 8px rgba(255, 255, 255, 0.85);
+}
+
+/* 作物徽章区分 */
+.plot .crop-pill {
+  position: absolute;
+  top: 8px;
+  right: 9px;
+  font-size: 0.62rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  z-index: 2;
+}
+.plot .crop-pill.dew {
+  background: rgba(226, 246, 239, 0.9);
+  color: #1f6b56;
+  border: 1px solid rgba(93, 161, 139, 0.35);
+}
+.plot .crop-pill.lotus {
+  background: rgba(255, 245, 214, 0.92);
+  color: #8a5a10;
+  border: 1px solid rgba(227, 181, 90, 0.42);
+}
+.plot.crop-dew img.icon {
+  animation: dewglow 3.6s ease-in-out infinite;
+}
+@keyframes dewglow {
+  0%, 100% { filter: drop-shadow(0 4px 6px rgba(15, 23, 42, 0.16)) drop-shadow(0 0 8px rgba(93, 161, 139, 0.45)); }
+  50% { filter: drop-shadow(0 4px 8px rgba(15, 23, 42, 0.18)) drop-shadow(0 0 16px rgba(93, 161, 139, 0.8)); }
+}
+
+.stat-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 0.64rem;
+  font-weight: 700;
+  color: #2f6c5a;
+  text-decoration: none;
+  margin-top: 1px;
+}
+.stat-link:hover { text-decoration: underline; }
+
+/* 播种选择弹窗（Vision Pearl 毛玻璃 2 列展示卡） */
+.seed-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(15, 23, 42, 0.3);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+.seed-modal.show { display: flex; }
+.seed-modal-card {
+  width: 100%;
+  max-width: 416px;
+  max-height: 90vh;
+  max-height: 90dvh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  border-radius: 28px;
+  padding: 20px 18px 16px;
+  background: rgba(252, 254, 254, 0.94);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.96);
+  box-shadow: 0 24px 56px rgba(22, 42, 46, 0.2), inset 0 1px 0 #fff;
+}
+.seed-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.seed-modal-head h3 { font-size: 1.05rem; font-weight: 700; color: var(--text); letter-spacing: -0.01em; }
+.seed-modal-sub { font-size: 0.72rem; color: var(--faint); margin-top: 2px; }
+.seed-close-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid rgba(45, 76, 68, 0.1);
+  background: rgba(255, 255, 255, 0.85);
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 0.85rem;
+  flex-shrink: 0;
+  transition: background 0.14s ease;
+}
+.seed-close-btn:hover { background: #fff; color: var(--text); }
+.seed-option-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.seed-option {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 14px 10px 12px;
+  border-radius: 22px;
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  cursor: pointer;
+  position: relative;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+  box-shadow: 0 8px 22px rgba(34, 56, 54, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+.seed-option.dew {
+  background: linear-gradient(165deg, rgba(235, 249, 246, 0.92), rgba(215, 240, 236, 0.65));
+}
+.seed-option.lotus {
+  background: linear-gradient(165deg, rgba(255, 251, 240, 0.95), rgba(248, 236, 206, 0.62));
+}
+.seed-option:hover:not(.empty) {
+  border-color: rgba(68, 131, 114, 0.42);
+  box-shadow: 0 12px 26px rgba(34, 56, 54, 0.13), inset 0 1px 0 #fff;
+}
+.seed-option.lotus:hover:not(.empty) {
+  border-color: rgba(212, 155, 62, 0.48);
+}
+.seed-option.empty { opacity: 0.68; cursor: default; }
+.seed-stage-box {
+  position: relative;
+  width: 96px;
+  height: 88px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.seed-bloom-img {
+  width: 92px;
+  height: 84px;
+  object-fit: contain;
+  filter: drop-shadow(0 6px 10px rgba(34, 56, 54, 0.14));
+}
+.seed-gem-badge {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.98);
+  box-shadow: 0 4px 10px rgba(34, 56, 54, 0.14);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px;
+}
+.seed-gem-badge img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.seed-opt-name { font-size: 0.92rem; font-weight: 700; color: var(--text); }
+.seed-opt-tags {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.seed-tag {
+  font-size: 0.66rem;
+  font-weight: 700;
+  font-family: var(--mono);
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.78);
+  color: var(--muted);
+  border: 1px solid rgba(45, 76, 68, 0.08);
+}
+.seed-opt-cta {
+  width: 100%;
+  margin-top: 2px;
+  padding: 7px 8px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  font-family: var(--mono);
+  color: #fff;
+  background: linear-gradient(135deg, var(--jade-1), var(--jade-2));
+  box-shadow: 0 4px 12px rgba(68, 131, 114, 0.22);
+}
+.seed-option.lotus .seed-opt-cta {
+  color: #4f3507;
+  background: linear-gradient(135deg, var(--gold-1), var(--gold-2));
+  box-shadow: 0 4px 12px rgba(201, 147, 59, 0.24);
+}
+.seed-option.empty .seed-opt-cta {
+  background: rgba(45, 76, 68, 0.12);
+  color: var(--muted);
+  box-shadow: none;
+}
+.seed-pill-icon {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+  display: inline-block;
+  vertical-align: middle;
+}
+.seed-modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(45, 76, 68, 0.08);
+}
+.seed-shop-link {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #21614b;
+  text-decoration: none;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(226, 246, 239, 0.85);
+  border: 1px solid rgba(93, 161, 139, 0.28);
+  cursor: pointer;
+}
+/* 购买种子卡片（固定尺寸防跳动） */
+.buy-seed-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 7px;
+  padding: 13px 10px 11px;
+  border-radius: 22px;
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  box-shadow: 0 8px 22px rgba(34, 56, 54, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  user-select: none;
+}
+.buy-seed-card.dew {
+  background: linear-gradient(165deg, rgba(235, 249, 246, 0.92), rgba(215, 240, 236, 0.65));
+}
+.buy-seed-card.lotus {
+  background: linear-gradient(165deg, rgba(255, 251, 240, 0.95), rgba(248, 236, 206, 0.62));
+}
+.buy-seed-icon-wrap {
+  width: 68px;
+  height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.buy-seed-icon-wrap img {
+  width: 62px;
+  height: 62px;
+  object-fit: contain;
+}
+.buy-seed-price {
+  font-size: 0.72rem;
+  font-weight: 700;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.85);
+  color: var(--text);
+  border: 1px solid rgba(45, 76, 68, 0.1);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.buy-seed-orig {
+  font-size: 0.64rem;
+  font-weight: 500;
+  color: var(--faint);
+  text-decoration: line-through;
+}
+.buy-seed-disc {
+  font-size: 0.6rem;
+  font-weight: 700;
+  color: #92400e;
+  background: rgba(254, 243, 199, 0.92);
+  border: 1px solid rgba(180, 83, 9, 0.2);
+  border-radius: 999px;
+  padding: 0 5px;
+}
+.buy-qty-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 3px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid rgba(45, 76, 68, 0.1);
+}
+.buy-qty-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(45, 76, 68, 0.08);
+  color: var(--text);
+  font-size: 0.95rem;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.buy-qty-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+.buy-qty-val {
+  min-width: 20px;
+  text-align: center;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text);
+}
+.buy-seed-submit {
+  width: 100%;
+  border: none;
+  border-radius: 999px;
+  padding: 7px 8px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+  background: linear-gradient(135deg, var(--jade-1), var(--jade-2));
+  box-shadow: 0 4px 12px rgba(68, 131, 114, 0.22);
+  cursor: pointer;
+}
+.buy-seed-card.lotus .buy-seed-submit {
+  color: #4f3507;
+  background: linear-gradient(135deg, var(--gold-1), var(--gold-2));
+  box-shadow: 0 4px 12px rgba(201, 147, 59, 0.24);
+}
+.buy-seed-submit:disabled {
+  background: rgba(45, 76, 68, 0.14) !important;
+  color: var(--muted) !important;
+  box-shadow: none !important;
+  cursor: not-allowed;
+}
+.buy-seed-owned {
+  font-size: 0.67rem;
+  color: var(--faint);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.buy-seed-empty {
+  grid-column: 1 / -1;
+  text-align: center;
+  padding: 20px 10px;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.buy-seed-note {
+  font-size: 0.71rem;
+  color: var(--faint);
+  font-weight: 600;
+}
+
+/* Firefox & 减弱动态效果优化：去掉重复模糊和双层 drop-shadow 动画，避免掉帧晃眼 */
+@supports (-moz-appearance: none) {
+  .back-btn,
+  .farm-logo-badge,
+  .bar,
+  .actbar,
+  .unbound-card,
+  #toast,
+  .seed-modal-card {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: rgba(255, 255, 255, 0.90);
+  }
+  .plot img.icon,
+  .plot.crop-dew img.icon,
+  .plot.mature {
+    animation: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .plot img.icon,
+  .plot.crop-dew img.icon,
+  .plot.mature {
+    animation: none;
+  }
+}
+</style>
+</head>
+<body>
+<div class="head" style="margin-bottom:10px">
+  <div class="head-top" style="margin-bottom:0">
+    <a id="btnBackPanel" href="/" class="back-btn">← 返回面板</a>
+    <span></span>
+  </div>
+</div>
+
+<div class="bar">
+  <div class="seed-strip">
+    <span class="seed-pill dew"><img src="/img/farm/icon_dew_seed.png?v=1" alt="" class="seed-pill-icon"> 青莲 <strong id="seedDew">-</strong></span>
+    <span class="seed-pill lotus"><img src="/img/farm/icon_lotus_seed.png?v=1" alt="" class="seed-pill-icon"> 宝莲 <strong id="seedLotus">-</strong></span>
+    <span class="seed-pill fert"><img id="fertPillIcon" src="/img/farm/icon_fertilizer.png?v=1" alt="" class="seed-pill-icon"> 肥料 <strong id="itemFertilizer">-</strong></span>
+    <button type="button" id="btnOpenBuySeed" class="seed-buy-btn" aria-label="购买种子">＋ 购种</button>
+  </div>
+  <div class="bento-stats-2">
+    <div class="stat-tile">
+      <div class="stat-top">
+        <span class="stat-k">解锁地块</span>
+        <span class="stat-pill" id="grouplabel">-</span>
+      </div>
+      <div class="stat-v"><span id="unlocked">-</span> <small>/ <span id="total">4</span> 块</small></div>
+    </div>
+    <div class="stat-tile">
+      <div class="stat-top">
+        <span class="stat-k">今日偷菜</span>
+        <span class="stat-pill"><span id="stealper">0.5</span> GB/次<span id="infiniteHint" class="hidden"> · 无限</span></span>
+      </div>
+      <div class="stat-v"><span id="stealleft">-</span> <small>/ <span id="steallimit">5</span> 次</small></div>
+    </div>
+  </div>
+</div>
+
+<div id="grid" class="grid"><div class="loading">加载中...</div></div>
+
+<div id="mainActBar" class="actbar">
+  <button id="btnHarvestAll" class="btn harvest hidden">🌾 一键收获</button>
+  <button id="btnVisit" class="btn steal">🥬 去邻居家偷菜</button>
+</div>
+
+<div id="nFarm" class="nfarm">
+  <div class="head">
+    <h1 class="head-brand">
+      <span class="farm-logo-badge" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none">
+          <path d="M4.5 11.2L12 5L19.5 11.2" stroke="#3c7364" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M6.5 10.5V18.2C6.5 18.8 7 19.2 7.5 19.2H16.5C17 19.2 17.5 18.8 17.5 18.2V10.5" stroke="#4f8594" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="rgba(109,163,176,0.16)"/>
+          <circle cx="12" cy="14.5" r="2" fill="#e3b55a"/>
+        </svg>
+      </span>
+      <span><span id="nName">邻居</span>的农场</span>
+    </h1>
+    <div class="sub">点成熟的月华宝莲即可偷流量 · 偷不影响你自己的地</div>
+  </div>
+
+  <div class="bar">
+    <div class="bento-stats">
+      <div class="stat-tile center">
+        <span class="stat-k">每次偷取</span>
+        <span class="stat-v"><span id="nPer">0.5</span> <small>GB</small></span>
+        <span class="stat-sub">单次上限</span>
+      </div>
+      <div class="stat-tile center">
+        <span class="stat-k">今日剩余</span>
+        <span class="stat-v"><span id="nLeft">-</span> <small>次</small></span>
+        <span class="stat-sub">偷菜次数</span>
+      </div>
+      <div class="stat-tile center">
+        <span class="stat-k">保护上限</span>
+        <span class="stat-v"><span id="nMax">1</span> <small>GB</small></span>
+        <span class="stat-sub">每茬上限(青莲0.5G)</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="ngrid" class="grid"></div>
+
+  <div class="actbar">
+    <button id="nNext" class="btn mist">🔀 换一家</button>
+    <button id="nDone" class="btn ghost">收工回家</button>
+  </div>
+</div>
+
+<!-- 选择种子播种弹窗 -->
+<div id="seedPickerModal" class="seed-modal" role="dialog" aria-modal="true" aria-labelledby="seedPickerTitle">
+  <div class="seed-modal-card">
+    <div class="seed-modal-head">
+      <div>
+        <h3 id="seedPickerTitle">选择种子播种</h3>
+        <div class="seed-modal-sub">点选下方作物立即种入空地</div>
+      </div>
+      <button type="button" id="btnCloseSeedModal" class="seed-close-btn" aria-label="关闭">✕</button>
+    </div>
+    <div id="seedOptionList" class="seed-option-list"></div>
+    <div class="seed-modal-foot">
+      <button type="button" id="btnGoBuyFromPicker" class="seed-shop-link">🛒 购买种子</button>
+      <button type="button" id="btnCancelSeedModal" class="btn ghost" style="flex:0 0 auto;padding:7px 16px;font-size:0.8rem">取消</button>
+    </div>
+  </div>
+</div>
+
+<!-- 农场内直接购买种子弹窗（支持 TG 绑定账号 + 网页 Session） -->
+<div id="buySeedModal" class="seed-modal" role="dialog" aria-modal="true" aria-labelledby="buySeedTitle">
+  <div class="seed-modal-card">
+    <div class="seed-modal-head">
+      <div>
+        <h3 id="buySeedTitle">购买种子</h3>
+        <div class="seed-modal-sub">可用流量：<strong id="buySeedBalance">-</strong></div>
+      </div>
+      <button type="button" id="btnCloseBuySeedModal" class="seed-close-btn" aria-label="关闭">✕</button>
+    </div>
+    <div id="buySeedList" class="seed-option-list"></div>
+    <div class="seed-modal-foot">
+      <span class="buy-seed-note">扣减可用流量 · 与商品中心同步</span>
+      <button type="button" id="btnDoneBuySeedModal" class="btn ghost" style="flex:0 0 auto;padding:7px 16px;font-size:0.8rem">完成</button>
+    </div>
+  </div>
+</div>
+
+<!-- 施肥加速弹窗 -->
+<div id="fertModal" class="seed-modal" role="dialog" aria-modal="true" aria-labelledby="fertModalTitle">
+  <div class="seed-modal-card" style="max-width:340px">
+    <div class="seed-modal-head">
+      <div>
+        <h3 id="fertModalTitle">作物施肥</h3>
+        <div class="seed-modal-sub">每日签到随机送 1-3 袋 · 不限使用次数</div>
+      </div>
+      <button type="button" id="btnCloseFertModal" class="seed-close-btn" aria-label="关闭">✕</button>
+    </div>
+    <div class="fert-modal-body">
+      <div class="fert-hero" id="fertHero"><img id="fertHeroIcon" src="/img/farm/icon_fertilizer.png?v=1" alt=""></div>
+      <div class="fert-crop-name" id="fertCropName">-</div>
+      <div class="fert-meta">
+        <span class="seed-tag" id="fertRemainTag">剩余 -</span>
+        <span class="seed-tag" id="fertStockTag">肥料 - / 100</span>
+      </div>
+      <div class="fert-tip" id="fertTip">施肥可减少 2 小时成熟时间</div>
+      <button type="button" id="btnConfirmFert" class="fert-submit">🧪 施肥（-2 小时）</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script src="/js/farm-game.js?v=20261225-fert4"></script>
+</body>
+</html>

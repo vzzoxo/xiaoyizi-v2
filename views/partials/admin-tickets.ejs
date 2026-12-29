@@ -1,0 +1,149 @@
+    <!-- Tab: 工单处理台 -->
+    <div class="tab-panel space-y-4" data-tab="tickets">
+      <div class="adm-tk-stats">
+        <div class="glass rounded-2xl p-4">
+          <div class="text-xs text-gray-400">待处理</div>
+          <div id="adm-tk-stat-open" class="text-2xl font-bold text-amber-300 mt-1">0</div>
+        </div>
+        <div class="glass rounded-2xl p-4">
+          <div class="text-xs text-gray-400">已回复待确认</div>
+          <div id="adm-tk-stat-replied" class="text-2xl font-bold text-emerald-300 mt-1">0</div>
+        </div>
+        <div class="glass rounded-2xl p-4">
+          <div class="text-xs text-gray-400">今日新增</div>
+          <div id="adm-tk-stat-today" class="text-2xl font-bold text-cyan-300 mt-1">0</div>
+        </div>
+        <div class="glass rounded-2xl p-4">
+          <div class="text-xs text-gray-400">已关闭</div>
+          <div id="adm-tk-stat-closed" class="text-2xl font-bold text-gray-300 mt-1">0</div>
+        </div>
+      </div>
+
+      <div class="glass rounded-2xl p-4 adm-tk-filters">
+        <select id="adm-tk-status" class="adm-tk-inp" style="width:auto">
+          <option value="all">全部状态</option>
+          <option value="open">待处理</option>
+          <option value="replied">已回复</option>
+          <option value="active">未关闭（进行中）</option>
+          <option value="closed">已关闭</option>
+        </select>
+        <select id="adm-tk-category" class="adm-tk-inp" style="width:auto">
+          <option value="all">全部分类</option>
+          <option value="node">节点连接</option>
+          <option value="subscription">订阅导入</option>
+          <option value="account">账号与TG</option>
+          <option value="traffic">流量与签到</option>
+          <option value="other">建议反馈</option>
+        </select>
+        <input id="adm-tk-search" type="text" placeholder="搜索工单号 / 标题 / 用户名" class="adm-tk-inp adm-tk-search-inp">
+        <button type="button" id="btn-adm-tk-search" class="adm-tk-btn adm-tk-btn-rose">筛选</button>
+        <button type="button" id="btn-adm-tk-refresh" class="adm-tk-btn adm-tk-btn-ghost">刷新</button>
+      </div>
+
+      <div class="adm-tk-grid">
+        <!-- 左侧队列 -->
+        <div class="glass rounded-2xl p-4 adm-tk-queue-card">
+          <div class="flex items-center justify-between text-xs text-gray-400">
+            <span>工单队列（待处理优先）</span>
+            <span id="adm-tk-total-text">共 0 条</span>
+          </div>
+          <div id="adm-tk-list" class="adm-tk-list">
+            <div class="text-center text-gray-400 text-xs" style="padding:48px 0">点击加载工单...</div>
+          </div>
+          <div id="adm-tk-pager" class="adm-tk-pager"></div>
+        </div>
+
+        <!-- 右侧工作台 -->
+        <div class="glass rounded-2xl p-5 adm-tk-detail-card">
+          <div id="adm-tk-empty" class="flex-1 flex items-center justify-center text-gray-400 text-sm">
+            请选择左侧工单查看详情并回复
+          </div>
+
+          <div id="adm-tk-detail" class="hidden adm-tk-detail-inner">
+            <div class="adm-tk-detail-head">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span id="adm-tk-no" class="font-mono text-xs text-gray-400"></span>
+                  <span id="adm-tk-status-badge" class="adm-tk-badge"></span>
+                  <span id="adm-tk-cat-badge" class="adm-tk-badge adm-tk-badge-gray"></span>
+                </div>
+                <h3 id="adm-tk-title" class="adm-tk-title"></h3>
+              </div>
+              <button type="button" id="btn-adm-tk-close" class="adm-tk-btn adm-tk-btn-warn hidden">关闭工单</button>
+            </div>
+
+            <!-- 用户诊断快照栏 -->
+            <div id="adm-tk-diag" class="adm-tk-diag"></div>
+
+            <!-- 对话流 -->
+            <div id="adm-tk-messages" class="adm-tk-messages"></div>
+
+            <!-- 已关闭提示栏 -->
+            <div id="adm-tk-closed-banner" class="hidden adm-tk-closed-banner">该工单已关闭</div>
+
+            <!-- 回复区域 -->
+            <div id="adm-tk-reply-box" class="adm-tk-reply-box">
+              <div class="flex flex-wrap gap-1.5" id="adm-tk-quick-replies">
+                <button type="button" class="adm-qr-btn" data-tpl="已排查处理，请更新订阅后重新连接测试。">更新订阅重测</button>
+                <button type="button" class="adm-qr-btn" data-tpl="请确认设备系统时间与北京时间误差在 30 秒以内，然后重试。">核对系统时间</button>
+                <button type="button" class="adm-qr-btn" data-tpl="当前节点已维护或已切换新通道，请重新拉取订阅使用。">节点已恢复</button>
+                <button type="button" class="adm-qr-btn" data-tpl="该问题已处理完毕，感谢反馈！">处理完毕</button>
+              </div>
+              <textarea id="adm-tk-reply-input" rows="3" maxlength="1000" placeholder="输入回复内容（发送后如用户已绑定 Telegram，将同步推送提醒）..." class="adm-tk-inp adm-tk-textarea"></textarea>
+              <div class="flex flex-wrap justify-end gap-2">
+                <button type="button" id="btn-adm-tk-reply" class="adm-tk-btn adm-tk-btn-rose">发送回复</button>
+                <button type="button" id="btn-adm-tk-reply-close" class="adm-tk-btn adm-tk-btn-green">回复并关闭</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <style nonce="<%= nonce %>">
+      .adm-tk-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+      @media(min-width:640px){.adm-tk-stats{grid-template-columns:repeat(4,minmax(0,1fr))}}
+      .adm-tk-filters{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+      .adm-tk-inp{background:rgba(255,255,255,0.72);color:#1d1d1f;padding:8px 12px;border-radius:12px;border:1px solid rgba(29,29,31,0.12);font-size:12px;outline:none}
+      .adm-tk-inp::placeholder{color:rgba(29,29,31,0.4)}
+      .adm-tk-search-inp{flex:1;min-width:180px}
+      .adm-tk-textarea{width:100%;resize:vertical;line-height:1.55}
+      .adm-tk-grid{display:grid;grid-template-columns:1fr;gap:16px}
+      @media(min-width:1024px){.adm-tk-grid{grid-template-columns:5fr 7fr;align-items:stretch}}
+      .adm-tk-queue-card{display:flex;flex-direction:column;gap:12px;min-height:420px}
+      .adm-tk-list{flex:1;display:flex;flex-direction:column;gap:8px;overflow-y:auto;max-height:540px;padding-right:4px}
+      .adm-tk-pager{display:flex;align-items:center;justify-content:space-between;padding-top:10px;border-top:1px solid rgba(29,29,31,0.08);font-size:12px;color:rgba(29,29,31,0.55)}
+      .adm-tk-pager-btn{background:rgba(255,255,255,0.75);color:#1d1d1f;border:1px solid rgba(29,29,31,0.1);border-radius:999px;padding:4px 12px;font-size:12px;cursor:pointer}
+      .adm-tk-pager-btn:disabled{opacity:.4;cursor:not-allowed}
+      .adm-tk-detail-card{display:flex;flex-direction:column;min-height:480px}
+      .adm-tk-closed-banner{margin-top:4px;border-radius:14px;padding:12px 14px;background:rgba(29,29,31,0.045);border:1px solid rgba(29,29,31,0.08);font-size:12.5px;color:rgba(29,29,31,0.58);text-align:center}
+      .adm-tk-detail-inner{display:flex;flex-direction:column;flex:1;gap:12px}
+      .adm-tk-detail-inner.hidden,.adm-tk-btn.hidden{display:none !important}
+      .adm-tk-detail-head{border-bottom:1px solid rgba(29,29,31,0.08);padding-bottom:12px;display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:8px}
+      .adm-tk-title{color:#1d1d1f;font-weight:700;font-size:16px;margin-top:6px;word-break:break-word}
+      .adm-tk-badge{font-size:11px;padding:2px 10px;border-radius:999px;font-weight:600;display:inline-flex;align-items:center}
+      .adm-tk-badge-gray{background:rgba(29,29,31,0.07);color:rgba(29,29,31,0.68)}
+      .adm-tk-badge-green{background:rgba(21,128,61,0.12);color:#15803d}
+      .adm-tk-badge-amber{background:rgba(180,83,9,0.12);color:#b45309}
+      .adm-tk-diag{display:grid;grid-template-columns:1fr;gap:6px;background:rgba(255,255,255,0.52);border:1px solid rgba(29,29,31,0.08);border-radius:14px;padding:12px;font-size:12px;color:#1d1d1f}
+      @media(min-width:640px){.adm-tk-diag{grid-template-columns:repeat(2,minmax(0,1fr))}}
+      .adm-tk-diag-wide{grid-column:1 / -1;color:rgba(29,29,31,0.65);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .adm-tk-messages{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:10px;max-height:340px;padding-right:4px}
+      .adm-tk-msg-bubble{max-width:88%;border-radius:15px;padding:9px 13px;font-size:12.5px;line-height:1.6;white-space:pre-wrap;word-break:break-word}
+      .adm-tk-msg-row{display:flex;flex-direction:column}
+      .adm-tk-msg-row.is-admin{align-items:flex-end}
+      .adm-tk-msg-row.is-user{align-items:flex-start}
+      .adm-tk-msg-user{background:rgba(255,255,255,0.8);border:1px solid rgba(29,29,31,0.09);color:#1d1d1f}
+      .adm-tk-msg-admin{background:#1d1d1f;border:1px solid #1d1d1f;color:#ffffff}
+      .adm-tk-reply-box{border-top:1px solid rgba(29,29,31,0.08);padding-top:12px;display:flex;flex-direction:column;gap:10px}
+      .adm-qr-btn{font-size:11px;padding:4px 10px;border-radius:999px;background:rgba(255,255,255,0.68);color:#1d1d1f;border:1px solid rgba(29,29,31,0.09);cursor:pointer;transition:background .15s}
+      .adm-qr-btn:hover{background:#fff}
+      .adm-tk-btn{border:none;border-radius:999px;padding:8px 15px;font-size:12px;font-weight:600;cursor:pointer;transition:background .15s}
+      .adm-tk-btn-rose{background:#1d1d1f;color:#fff}.adm-tk-btn-rose:hover{background:#000}
+      .adm-tk-btn-green{background:#15803d;color:#fff}.adm-tk-btn-green:hover{background:#166534}
+      .adm-tk-btn-ghost{background:rgba(255,255,255,0.72);color:#1d1d1f;border:1px solid rgba(29,29,31,0.1)}.adm-tk-btn-ghost:hover{background:#fff}
+      .adm-tk-btn-warn{background:rgba(180,83,9,0.12);color:#b45309;border:1px solid rgba(180,83,9,0.26);padding:6px 12px}
+      .adm-tk-row-card{width:100%;text-align:left;padding:12px;border-radius:14px;border:1px solid rgba(29,29,31,0.08);background:rgba(255,255,255,0.48);color:#1d1d1f;cursor:pointer;transition:all .15s}
+      .adm-tk-row-card:hover{background:rgba(255,255,255,0.8)}
+      .adm-tk-row-card.active{background:rgba(255,255,255,0.92);border-color:rgba(29,29,31,0.24);box-shadow:0 6px 16px rgba(15,23,42,0.07)}
+    </style>

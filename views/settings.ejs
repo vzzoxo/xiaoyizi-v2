@@ -1,0 +1,842 @@
+<%- include('partials/head', { title: '个人设置' }) %>
+
+  <!-- 悬浮胶囊顶栏（Vision Pearl · 02 Bento） -->
+  <div class="vp-topbar">
+    <nav class="vp-topbar-inner">
+      <a href="/" class="vp-brand">
+        <span class="vp-brand-mark">⚙️</span>
+        <span class="hidden sm:inline">个人设置</span>
+        <% if (userGroup && userGroup.badge) { %>
+          <span class="vp-badge vp-badge-neutral"><%= userGroup.badge %> <%= userGroup.name %></span>
+        <% } %>
+      </a>
+      <div class="vp-segmented">
+        <a href="/">总览</a>
+        <a href="/monitor">状态</a>
+        <a href="/shop">商品</a>
+        <a href="/settings" class="active">设置</a>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <span class="hidden sm:inline" style="font-size:13px;color:var(--vp-text-muted)" id="nav-settings-name"><%= user.name || user.username %></span>
+        <form method="POST" action="/auth/logout" style="display:inline;margin:0"><input type="hidden" name="_csrf" value="<%= csrfToken %>"><button type="submit" class="vp-btn vp-btn-sm">退出</button></form>
+      </div>
+    </nav>
+  </div>
+
+  <style nonce="<%= nonce %>">
+    .set-card-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+    }
+    .set-title-chip {
+      width: 30px;
+      height: 30px;
+      border-radius: 10px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      box-shadow: 0 4px 10px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    }
+    .set-title-chip.profile {
+      background: linear-gradient(145deg, rgba(238, 242, 255, 0.96), rgba(224, 231, 255, 0.72));
+      border: 1px solid rgba(79, 70, 229, 0.16);
+      color: #4338ca;
+    }
+    .set-title-chip.security-lock {
+      background: linear-gradient(145deg, rgba(245, 243, 255, 0.96), rgba(237, 233, 254, 0.72));
+      border: 1px solid rgba(109, 40, 217, 0.16);
+      color: #6d28d9;
+    }
+    .set-title-chip.traffic {
+      background: linear-gradient(145deg, rgba(236, 253, 245, 0.96), rgba(209, 250, 229, 0.72));
+      border: 1px solid rgba(5, 150, 105, 0.18);
+      color: #047857;
+    }
+    .set-title-chip.shield {
+      background: linear-gradient(145deg, rgba(240, 249, 255, 0.96), rgba(224, 242, 254, 0.72));
+      border: 1px solid rgba(2, 132, 199, 0.18);
+      color: #0369a1;
+    }
+    .set-title-chip.ticket {
+      background: linear-gradient(145deg, rgba(240, 249, 255, 0.96), rgba(224, 242, 254, 0.72));
+      border: 1px solid rgba(2, 132, 199, 0.18);
+      color: #0369a1;
+    }
+    .set-title-chip.telegram {
+      background: linear-gradient(145deg, rgba(240, 249, 255, 0.96), rgba(186, 230, 253, 0.62));
+      border: 1px solid rgba(14, 165, 233, 0.22);
+      color: #0284c7;
+    }
+    .set-tg-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 10px 3px 8px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 600;
+      vertical-align: middle;
+    }
+    .set-tg-pill.ok {
+      background: rgba(236, 253, 245, 0.95);
+      border: 1px solid rgba(5, 150, 105, 0.2);
+      color: #047857;
+    }
+    .set-tg-pill.warn {
+      background: rgba(255, 251, 235, 0.95);
+      border: 1px solid rgba(217, 119, 6, 0.22);
+      color: #b45309;
+    }
+  </style>
+
+  <main class="vp-shell">
+    <div class="vp-card">
+      <h1 style="margin:0;font-size:19px;font-weight:700;letter-spacing:-0.02em;color:#1d1d1f">账号中心与安全设置</h1>
+      <p style="margin:4px 0 0;font-size:12.5px;color:var(--vp-text-faint)">管理个人资料、登录密码、Telegram 换绑、近 7 天流量使用趋势以及隐私安全记录</p>
+    </div>
+
+    <div id="settings-loading" class="vp-card" style="padding:36px;text-align:center;color:var(--vp-text-faint);font-size:13.5px">正在加载账号数据...</div>
+
+    <div id="settings-grid" class="hidden set-grid">
+      <!-- 卡片 1: 基础档案与昵称 -->
+      <section id="profile" class="vp-card set-card">
+        <div class="set-card-head">
+          <h2 class="set-card-title">
+            <span class="set-title-chip profile" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>
+            </span>
+            <span>基础档案</span>
+          </h2>
+          <span id="set-auth-badge" class="vp-badge vp-badge-neutral">-</span>
+        </div>
+        <div class="set-info-grid set-info-grid-grow">
+          <div class="set-info-box"><span>用户名</span><strong id="set-username">-</strong></div>
+          <div class="set-info-box"><span>用户组</span><strong id="set-group">-</strong></div>
+          <div class="set-info-box">
+            <span>绑定邮箱</span>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px">
+              <strong id="set-email" style="margin-top:0">-</strong>
+              <span id="set-email-badge" class="hidden vp-badge" style="font-size:10.5px;padding:1px 7px"></span>
+              <button type="button" id="btn-open-bind-email" class="hidden vp-btn vp-btn-sm" style="padding:2px 9px;font-size:11px">绑定</button>
+            </div>
+          </div>
+          <div class="set-info-box"><span>注册时间</span><strong id="set-created">-</strong></div>
+          <div class="set-info-box"><span>账号到期</span><strong id="set-expires">-</strong></div>
+          <div class="set-info-box"><span>剩余可用流量</span><strong id="set-remaining-head">-</strong></div>
+        </div>
+        <div class="set-sub-box mt-auto">
+          <label for="set-name-input" style="color:var(--vp-text-muted);font-size:12px;display:block;margin-bottom:8px">显示昵称（1-32 个字符）</label>
+          <div class="set-row">
+            <input type="text" id="set-name-input" maxlength="32" class="set-inp" placeholder="输入新昵称">
+            <button type="button" id="btn-save-profile" class="vp-btn vp-btn-primary vp-btn-sm">保存昵称</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 卡片 2: 登录密码与 Telegram 绑定/换绑 -->
+      <section class="vp-card set-card">
+        <div>
+          <div class="set-card-head">
+            <h2 id="set-pw-card-title" class="set-card-title">
+              <span class="set-title-chip security-lock" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.5" r="1" fill="currentColor" stroke="none"/></svg>
+              </span>
+              <span id="set-pw-card-text"><%= (user && user.password_hash) ? '登录密码' : '登录安全' %></span>
+            </h2>
+          </div>
+          <div id="set-pw-form" class="set-stack <%= (user && user.password_hash) ? '' : 'hidden' %>">
+            <div class="set-pw-wrap">
+              <input type="password" id="set-cur-pw" autocomplete="current-password" class="set-inp set-inp-pw" placeholder="当前密码">
+              <button type="button" class="set-pw-eye" data-toggle-pw="set-cur-pw" aria-label="显示或隐藏当前密码">👁</button>
+            </div>
+            <div class="set-pw-grid">
+              <div class="set-pw-wrap">
+                <input type="password" id="set-new-pw" minlength="8" maxlength="128" autocomplete="new-password" class="set-inp set-inp-pw" placeholder="新密码（8-128 位）">
+                <button type="button" class="set-pw-eye" data-toggle-pw="set-new-pw" aria-label="显示或隐藏新密码">👁</button>
+              </div>
+              <div class="set-pw-wrap">
+                <input type="password" id="set-confirm-pw" minlength="8" maxlength="128" autocomplete="new-password" class="set-inp set-inp-pw" placeholder="确认新密码">
+                <button type="button" class="set-pw-eye" data-toggle-pw="set-confirm-pw" aria-label="显示或隐藏确认密码">👁</button>
+              </div>
+            </div>
+            <div style="display:flex;justify-content:flex-end">
+              <button type="button" id="btn-change-pw" class="vp-btn vp-btn-primary vp-btn-sm">修改密码</button>
+            </div>
+          </div>
+          <div id="set-init-pw-form" class="set-stack hidden">
+            <div style="font-size:12px;color:var(--vp-text-muted);line-height:1.5">
+              邮箱已验证！设置密码后可同时使用 <strong>邮箱+密码</strong> 和 <strong>NodeLoc</strong> 登录。
+            </div>
+            <div class="set-pw-grid">
+              <div class="set-pw-wrap">
+                <input type="password" id="set-init-new-pw" minlength="8" maxlength="128" autocomplete="new-password" class="set-inp set-inp-pw" placeholder="设置密码（8-128 位）">
+                <button type="button" class="set-pw-eye" data-toggle-pw="set-init-new-pw" aria-label="显示或隐藏密码">👁</button>
+              </div>
+              <div class="set-pw-wrap">
+                <input type="password" id="set-init-confirm-pw" minlength="8" maxlength="128" autocomplete="new-password" class="set-inp set-inp-pw" placeholder="确认密码">
+                <button type="button" class="set-pw-eye" data-toggle-pw="set-init-confirm-pw" aria-label="显示或隐藏确认密码">👁</button>
+              </div>
+            </div>
+            <div style="display:flex;justify-content:flex-end">
+              <button type="button" id="btn-set-init-pw" class="vp-btn vp-btn-primary vp-btn-sm">设置密码</button>
+            </div>
+          </div>
+          <div id="set-oauth-pw-tip" class="set-sub-box <%= (user && user.password_hash) ? 'hidden' : '' %>" style="font-size:12.5px;color:var(--vp-text-2);line-height:1.6">
+            🔗 当前账号通过第三方联合登录（NodeLoc）授权认证。如需开通邮箱登录，请先在左侧绑定并验证邮箱。
+          </div>
+        </div>
+
+        <div id="tg" class="set-divider-top mt-4 pt-4">
+          <div class="set-card-head">
+            <h2 class="set-card-title">
+              <span class="set-title-chip telegram" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M11.944 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0h-.056zm4.962 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.479.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z"/></svg>
+              </span>
+              <span>Telegram 绑定与换绑</span>
+            </h2>
+          </div>
+          <div class="set-sub-box">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+              <div>
+                <div style="color:var(--vp-text-faint);font-size:12px">当前绑定状态</div>
+                <div id="set-tg-status" style="font-size:13.5px;color:#1d1d1f;font-weight:600;margin-top:4px">-</div>
+              </div>
+              <div id="set-tg-actions"></div>
+            </div>
+            <p id="set-tg-cooldown" style="font-size:12px;color:var(--vp-text-muted);margin:10px 0 0"></p>
+            <p style="font-size:11px;color:var(--vp-text-faint);margin:6px 0 0;line-height:1.5">
+              若旧 Telegram 被封禁、注销或无法登录，可解绑后重新绑定新账号；自助换绑每 7 天限 1 次，换绑不重复发放绑定流量礼包。
+            </p>
+          </div>
+          <div id="set-tg-rebind-box" class="hidden set-sub-box mt-3">
+            <div style="font-size:12px;font-weight:600;color:#0369a1;margin-bottom:8px">请使用新 Telegram 账号完成绑定</div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+              <a id="set-tg-open-link" href="#" target="_blank" rel="noopener noreferrer" class="vp-btn vp-btn-primary vp-btn-sm">打开 Telegram 一键绑定</a>
+              <button type="button" id="btn-copy-tg-cmd" class="vp-btn vp-btn-sm">复制 /bind 命令</button>
+            </div>
+            <code id="set-tg-cmd-text" class="vp-mono" style="display:block;margin-top:8px;font-size:12px;color:#0369a1;background:rgba(255,255,255,0.68);padding:8px 10px;border-radius:10px;word-break:break-all;border:1px solid var(--vp-border-subtle)"></code>
+          </div>
+        </div>
+      </section>
+
+      <!-- 卡片 3: 最近 7 天流量使用记录 -->
+      <section id="traffic" class="vp-card set-card">
+        <div class="set-card-head">
+          <h2 class="set-card-title">
+            <span class="set-title-chip traffic" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5h16"/><rect x="5.5" y="12" width="3" height="5" rx="1"/><rect x="10.5" y="8.5" width="3" height="8.5" rx="1"/><rect x="15.5" y="5" width="3" height="12" rx="1"/></svg>
+            </span>
+            <span>最近 7 天流量记录</span>
+          </h2>
+          <span style="color:var(--vp-text-faint);font-size:11.5px">北京时间每日统计</span>
+        </div>
+        <div id="set-traffic-summary" class="set-info-grid"></div>
+        <div class="set-sub-box set-traffic-box">
+          <div id="set-traffic-7d" class="set-traffic-list"></div>
+        </div>
+      </section>
+
+      <!-- 卡片 4: 账号安全记录（完整 IP + 分页） -->
+      <section id="security" class="vp-card set-card">
+        <div class="set-card-head">
+          <h2 class="set-card-title">
+            <span class="set-title-chip shield" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7.5 3v5.5c0 4.6-3.1 8.5-7.5 9.8-4.4-1.3-7.5-5.2-7.5-9.8V6L12 3z"/><path d="M9 12l2 2 4-4"/></svg>
+            </span>
+            <span>账号安全记录</span>
+          </h2>
+          <span class="vp-badge vp-badge-info">仅本人可见 · 含 IP</span>
+        </div>
+        <div style="font-size:12px;color:#0369a1;margin-bottom:12px;padding:10px 12px;border-radius:12px;background:rgba(3,105,161,0.08);border:1px solid rgba(3,105,161,0.18)">
+          展示登录、改密、TG 绑定/换绑及重置订阅等操作的时间、IP 地址与浏览器/客户端标识，便于自查异常登录。
+        </div>
+        <div id="set-security-list" class="set-sec-list"></div>
+        <div id="set-security-pager" class="set-pager hidden">
+          <span id="set-security-page-info" class="set-pager-info">-</span>
+          <div class="set-pager-btns">
+            <button type="button" id="btn-sec-prev" class="vp-btn vp-btn-sm">上一页</button>
+            <button type="button" id="btn-sec-next" class="vp-btn vp-btn-sm">下一页</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 卡片 5: 工单支持（唯一入口） -->
+      <section id="tickets" class="vp-card set-card set-card-wide">
+        <div class="set-card-head">
+          <div>
+            <h2 class="set-card-title">
+              <span class="set-title-chip ticket" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/><path d="M8.5 11.5h7"/><path d="M8.5 14.5h4.5"/></svg>
+              </span>
+              <span>工单支持</span>
+            </h2>
+            <p style="color:var(--vp-text-faint);font-size:12px;margin:4px 0 0">节点连接、订阅导入或账号异常无法自助解决时，可在此提交工单。每人同时仅限 1 个未关闭工单。</p>
+          </div>
+          <span id="set-ticket-badge" class="vp-badge vp-badge-neutral">暂无进行中工单</span>
+        </div>
+        <div class="set-sub-box set-ticket-box">
+          <div id="set-ticket-desc" style="font-size:12.5px;color:var(--vp-text-2);line-height:1.6">
+            提交工单前请先排查节点在线状态、设备系统时间及流量配额；管理员回复后将通过此页面及绑定的 Telegram 通知您。
+          </div>
+          <a href="/tickets" id="set-ticket-link" class="vp-btn vp-btn-primary shrink-0">进入工单中心 →</a>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- 绑定 / 验证邮箱弹窗（内联定位与样式，确保不依赖外链 CSS 缓存，始终居中弹窗显示） -->
+  <div id="bind-email-modal" class="hidden fixed inset-0" style="position:fixed;top:0;right:0;bottom:0;left:0;z-index:999;display:none;align-items:center;justify-content:center;padding:16px;background:rgba(15,23,42,0.34);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)">
+    <div class="vp-modal-card" style="width:min(420px,100%);max-height:86vh;display:flex;flex-direction:column;border-radius:22px;overflow:hidden;background:rgba(255,255,255,0.97);border:1px solid rgba(255,255,255,0.95);box-shadow:0 24px 60px rgba(15,23,42,0.22)">
+      <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 20px 12px;border-bottom:1px solid rgba(29,29,31,0.07)">
+        <div>
+          <h3 id="bind-email-title" style="margin:0;font-size:15.5px;font-weight:700;color:#1d1d1f;line-height:1.3">绑定邮箱</h3>
+          <p id="bind-email-sub" style="margin:3px 0 0;font-size:11.5px;color:rgba(29,29,31,0.52);line-height:1.4">验证后可在此设置密码，同时保留 NodeLoc 联合登录。</p>
+        </div>
+        <button type="button" id="bind-email-close" aria-label="关闭" style="width:28px;height:28px;border-radius:999px;border:none;background:rgba(29,29,31,0.06);color:rgba(29,29,31,0.65);font-size:13px;line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0">✕</button>
+      </div>
+      <div style="padding:16px 20px;display:flex;flex-direction:column;gap:12px;font-size:12.5px;overflow-y:auto">
+        <div>
+          <label for="bind-email-input" style="display:block;font-size:11px;color:rgba(29,29,31,0.58);margin-bottom:4px">邮箱地址</label>
+          <input id="bind-email-input" type="email" autocomplete="email" placeholder="name@example.com" class="set-inp" style="width:100%;box-sizing:border-box">
+        </div>
+        <div>
+          <label for="bind-email-code" style="display:block;font-size:11px;color:rgba(29,29,31,0.58);margin-bottom:4px">邮箱验证码</label>
+          <div style="display:flex;gap:8px;align-items:center">
+            <input id="bind-email-code" type="text" inputmode="numeric" maxlength="6" placeholder="6 位验证码" class="set-inp vp-mono" style="flex:1;min-width:0">
+            <button type="button" id="btn-send-bind-code" class="vp-btn vp-btn-sm" style="white-space:nowrap;flex-shrink:0">发送验证码</button>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px 20px 14px;border-top:1px solid rgba(29,29,31,0.07);background:rgba(249,250,251,0.8)">
+        <button type="button" id="bind-email-cancel" class="vp-btn vp-btn-sm">取消</button>
+        <button type="button" id="btn-submit-bind-email" class="vp-btn vp-btn-primary vp-btn-sm">确认验证</button>
+      </div>
+    </div>
+  </div>
+
+  <script nonce="<%= nonce %>">
+    function esc(s) {
+      if (s == null) return '';
+      return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+    }
+    function fmtBytes(b) {
+      if (b == null || b <= 0) return '0 B';
+      const u = ['B','KB','MB','GB','TB'];
+      const i = Math.min(Math.floor(Math.log(b) / Math.log(1024)), u.length - 1);
+      return (b / Math.pow(1024, i)).toFixed(i > 0 ? 2 : 0) + ' ' + u[i];
+    }
+
+    document.querySelectorAll('[data-toggle-pw]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const inp = document.getElementById(btn.dataset.togglePw);
+        if (!inp) return;
+        const show = inp.type === 'password';
+        inp.type = show ? 'text' : 'password';
+        btn.style.opacity = show ? '1' : '0.55';
+      });
+    });
+
+    function showBindTarget(url, command) {
+      const box = document.getElementById('set-tg-rebind-box');
+      const link = document.getElementById('set-tg-open-link');
+      const cmdEl = document.getElementById('set-tg-cmd-text');
+      if (!box) return;
+      box.dataset.shownOnce = '1';
+      box.classList.remove('hidden');
+      if (link) {
+        if (url) { link.href = url; link.classList.remove('hidden'); }
+        else link.classList.add('hidden');
+      }
+      if (cmdEl) cmdEl.textContent = command || '';
+      const copyBtn = document.getElementById('btn-copy-tg-cmd');
+      if (copyBtn) {
+        copyBtn.onclick = () => {
+          if (!command) return;
+          navigator.clipboard.writeText(command).then(() => toast('✅ 绑定命令已复制'));
+        };
+      }
+    }
+
+    async function handleDirectBindTg() {
+      try {
+        const res = await fetch('/api/tg-bind-token', { method: 'POST', headers: { 'X-CSRF-Token': '<%= csrfToken %>' } });
+        const d = await res.json();
+        if (d.ok) showBindTarget(d.url, d.command);
+        else toast(d.error || '获取绑定链接失败', 2500, 'error');
+      } catch (_) {
+        toast('网络错误，请重试', 2500, 'error');
+      }
+    }
+
+    async function handleRebindTg() {
+      if (!await _confirm('确认解绑当前 Telegram 并换绑新账号？\n说明：换绑后需使用新 Telegram 重新绑定，每 7 天仅限自助换绑 1 次，不重复发放绑定流量礼包。')) return;
+      const btn = document.getElementById('btn-settings-rebind-tg');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch('/api/tg-unbind', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': '<%= csrfToken %>' },
+          body: '{}'
+        });
+        const d = await res.json();
+        if (!d.ok) {
+          toast(d.error || '解绑失败', 3000, 'error');
+          if (btn && !d.remainingMs) btn.disabled = false;
+          return;
+        }
+        toast('✅ 旧 Telegram 已解绑，请使用新账号完成绑定');
+        showBindTarget(d.url, d.command);
+        loadOverview();
+      } catch (_) {
+        toast('网络错误，请重试', 2500, 'error');
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    function renderOverview(d) {
+      document.getElementById('settings-loading')?.classList.add('hidden');
+      document.getElementById('settings-grid')?.classList.remove('hidden');
+
+      const p = d.profile || {};
+      const ts = d.traffic?.summary || {};
+      document.getElementById('set-username').textContent = p.username || '-';
+      document.getElementById('set-group').textContent = (p.groupBadge ? p.groupBadge + ' ' : '') + (p.groupName || '-');
+      document.getElementById('set-email').textContent = p.email || '未绑定';
+      document.getElementById('set-created').textContent = p.createdAtDisplay || '-';
+      document.getElementById('set-expires').textContent = p.expiresAtDisplay || '永不过期';
+      document.getElementById('set-remaining-head').textContent = ts.remaining < 0 ? '∞' : fmtBytes(ts.remaining || 0);
+      document.getElementById('set-auth-badge').textContent = p.authType === 'nodeloc' ? 'NodeLoc 联合登录' : '邮箱账号';
+      document.getElementById('set-name-input').value = p.name || '';
+
+      const emailBadge = document.getElementById('set-email-badge');
+      const bindEmailBtn = document.getElementById('btn-open-bind-email');
+      if (p.email && p.emailVerified) {
+        if (emailBadge) {
+          emailBadge.textContent = '已验证';
+          emailBadge.className = 'vp-badge vp-badge-ok';
+        }
+        bindEmailBtn?.classList.add('hidden');
+      } else if (p.email && !p.emailVerified) {
+        if (emailBadge) {
+          emailBadge.textContent = '未验证';
+          emailBadge.className = 'vp-badge vp-badge-warn';
+        }
+        if (bindEmailBtn) {
+          bindEmailBtn.textContent = '验证';
+          bindEmailBtn.dataset.curEmail = p.email;
+          bindEmailBtn.dataset.mode = 'verify';
+          bindEmailBtn.classList.remove('hidden');
+        }
+      } else {
+        emailBadge?.classList.add('hidden');
+        if (bindEmailBtn) {
+          bindEmailBtn.textContent = '绑定';
+          bindEmailBtn.dataset.curEmail = '';
+          bindEmailBtn.dataset.mode = 'bind';
+          bindEmailBtn.classList.remove('hidden');
+        }
+      }
+
+      const pwTitleText = document.getElementById('set-pw-card-text');
+      const pwForm = document.getElementById('set-pw-form');
+      const initPwForm = document.getElementById('set-init-pw-form');
+      const oauthTip = document.getElementById('set-oauth-pw-tip');
+      if (p.hasPassword) {
+        if (pwTitleText) pwTitleText.textContent = '登录密码';
+        pwForm?.classList.remove('hidden');
+        initPwForm?.classList.add('hidden');
+        oauthTip?.classList.add('hidden');
+      } else if (p.email && p.emailVerified) {
+        if (pwTitleText) pwTitleText.textContent = '登录安全';
+        pwForm?.classList.add('hidden');
+        initPwForm?.classList.remove('hidden');
+        oauthTip?.classList.add('hidden');
+      } else {
+        if (pwTitleText) pwTitleText.textContent = '登录安全';
+        pwForm?.classList.add('hidden');
+        initPwForm?.classList.add('hidden');
+        if (oauthTip) {
+          oauthTip.textContent = p.email
+            ? '🔗 请先在左侧点击「验证」完成邮箱验证，验证后即可在此设置登录密码（保留 NodeLoc 登录）。'
+            : '🔗 当前账号通过第三方联合登录（NodeLoc）授权认证。如需开通邮箱登录，请先在左侧点击「绑定」并验证邮箱。';
+          oauthTip.classList.remove('hidden');
+        }
+      }
+
+      const tg = d.tg || {};
+      const tgStatusEl = document.getElementById('set-tg-status');
+      const tgActionsEl = document.getElementById('set-tg-actions');
+      const tgCooldownEl = document.getElementById('set-tg-cooldown');
+      const rebindBox = document.getElementById('set-tg-rebind-box');
+      if (!tg.botEnabled) {
+        tgStatusEl.textContent = 'Telegram 机器人未启用'; tgActionsEl.innerHTML = ''; tgCooldownEl.textContent = '';
+      } else if (tg.bound) {
+        tgStatusEl.innerHTML = '<span class="set-tg-pill ok"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 12.2l2.3 2.3 4.7-4.8"/></svg><span>已绑定</span></span> <span style="color:var(--vp-text-faint);font-size:12px;margin-left:4px;font-weight:500">TG ID: ' + esc(tg.telegramId) + '</span>';
+        const inCooldown = Number(tg.unbindRemainingMs || 0) > 0;
+        tgActionsEl.innerHTML = '<button type="button" id="btn-settings-rebind-tg" class="vp-btn vp-btn-sm"' + (inCooldown ? ' disabled' : '') + '>换绑 Telegram</button>';
+        tgCooldownEl.textContent = inCooldown
+          ? '冷却中：每 7 天限自助换绑 1 次，下次可换绑时间 ' + (tg.nextUnbindAtDisplay || '')
+          : '当前可执行换绑（7 天冷却已就绪）';
+        document.getElementById('btn-settings-rebind-tg')?.addEventListener('click', handleRebindTg);
+      } else {
+        tgStatusEl.innerHTML = '<span class="set-tg-pill warn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v4.5"/><circle cx="12" cy="16" r="0.8" fill="currentColor" stroke="none"/></svg><span>当前未绑定 Telegram</span></span>';
+        tgActionsEl.innerHTML = '<button type="button" id="btn-settings-bind-tg" class="vp-btn vp-btn-primary vp-btn-sm">立即获取绑定链接</button>';
+        tgCooldownEl.textContent = '请点击按钮前往 Telegram 完成绑定。';
+        document.getElementById('btn-settings-bind-tg')?.addEventListener('click', handleDirectBindTg);
+      }
+      if (!tg.bound && !rebindBox.dataset.shownOnce) rebindBox?.classList.add('hidden');
+
+      document.getElementById('set-traffic-summary').innerHTML =
+        '<div class="set-info-box"><span>累计上行</span><strong class="vp-mono">' + fmtBytes(ts.up || 0) + '</strong></div>' +
+        '<div class="set-info-box"><span>累计下行</span><strong class="vp-mono">' + fmtBytes(ts.down || 0) + '</strong></div>' +
+        '<div class="set-info-box"><span>已计费使用</span><strong class="vp-mono">' + fmtBytes(ts.billed || 0) + '</strong></div>' +
+        '<div class="set-info-box"><span>免扣赠送流量</span><strong class="vp-mono">' + fmtBytes(ts.free || 0) + '</strong></div>';
+
+      const daily = d.traffic?.daily7 || [];
+      const maxTotal = Math.max(1, ...daily.map((x) => x.total || 0));
+      document.getElementById('set-traffic-7d').innerHTML = daily.map((row) => {
+        const pct = row.total > 0 ? Math.max(3, Math.round((row.total / maxTotal) * 100)) : 0;
+        return '<div>' +
+          '<div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:5px"><span class="vp-mono" style="color:var(--vp-text-2)">' + esc(row.date) + '</span>' +
+          '<span style="color:var(--vp-text-faint)">↑' + fmtBytes(row.up) + ' ↓' + fmtBytes(row.down) + ' · <strong style="color:#1d1d1f">' + fmtBytes(row.total) + '</strong></span></div>' +
+          '<div class="vp-progress-track" style="height:6px"><div class="vp-progress-fill" style="width:' + pct + '%"></div></div>' +
+        '</div>';
+      }).join('');
+
+      const tk = d.tickets || {};
+      const tkBadge = document.getElementById('set-ticket-badge');
+      const tkDesc = document.getElementById('set-ticket-desc');
+      const tkLink = document.getElementById('set-ticket-link');
+      if (tkBadge && tkDesc && tkLink) {
+        if (tk.unreadCount > 0) {
+          tkBadge.textContent = '有新回复 · ' + (tk.activeTicket ? tk.activeTicket.ticket_no : tk.unreadCount + ' 条');
+          tkBadge.className = 'vp-badge vp-badge-ok';
+          tkDesc.textContent = tk.activeTicket
+            ? '进行中工单「' + tk.activeTicket.title + '」已有管理员回复，请点击右侧按钮查看对话。'
+            : '您有新的工单回复，请点击右侧按钮查看。';
+          tkLink.textContent = '查看新回复 →';
+        } else if (tk.activeTicket) {
+          const stText = tk.activeTicket.status === 'replied' ? '管理员已回复' : '等待处理';
+          tkBadge.textContent = '进行中 · ' + stText;
+          tkBadge.className = 'vp-badge vp-badge-warn';
+          tkDesc.textContent = '当前工单：' + tk.activeTicket.ticket_no + ' · ' + tk.activeTicket.title + '（关闭当前工单后才能新建下一单）。';
+          tkLink.textContent = '查看进行中工单 →';
+        } else {
+          tkBadge.textContent = tk.totalCount > 0 ? ('历史 ' + tk.totalCount + ' 单') : '暂无进行中工单';
+          tkBadge.className = 'vp-badge vp-badge-neutral';
+          tkDesc.textContent = '提交工单前请先排查节点在线状态、设备系统时间及流量配额；管理员回复后将通过此页面及绑定的 Telegram 通知您。';
+          tkLink.textContent = '进入工单中心 →';
+        }
+      }
+
+      const secMeta = d.securityLogsMeta || { total: (d.securityLogs || []).length, page: 1, pageSize: 10, totalPages: 1 };
+      renderSecurityLogs(d.securityLogs || [], secMeta);
+    }
+
+    const secState = { page: 1, pageSize: 10, totalPages: 1, total: 0 };
+
+    function renderSecurityLogs(logs, meta) {
+      if (meta) {
+        secState.page = Number(meta.page || 1);
+        secState.pageSize = Number(meta.pageSize || 10);
+        secState.total = Number(meta.total || 0);
+        secState.totalPages = Math.max(1, Number(meta.totalPages || 1));
+      }
+      const secEl = document.getElementById('set-security-list');
+      const pagerEl = document.getElementById('set-security-pager');
+      const infoEl = document.getElementById('set-security-page-info');
+      const prevBtn = document.getElementById('btn-sec-prev');
+      const nextBtn = document.getElementById('btn-sec-next');
+      if (!secEl) return;
+
+      if (!logs || logs.length === 0) {
+        secEl.innerHTML = '<div style="color:var(--vp-text-faint);font-size:12.5px;text-align:center;padding:24px 0">暂无安全操作记录</div>';
+        pagerEl?.classList.add('hidden');
+        return;
+      }
+      secEl.innerHTML = logs.map((l) =>
+        '<div class="set-sec-item">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
+            '<span style="color:#1d1d1f;font-size:12.5px;font-weight:600">' + esc(l.actionLabel) + '</span>' +
+            '<span class="vp-mono" style="color:var(--vp-text-faint);font-size:11px">' + esc(l.timeDisplay) + '</span>' +
+          '</div>' +
+          '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:5px">' +
+            '<span class="vp-badge vp-badge-neutral vp-mono" style="font-size:11px;padding:2px 8px">IP: ' + esc(l.ip || '未记录') + '</span>' +
+            '<span style="color:#0369a1;font-size:12px;font-weight:500">' + esc(l.browserLabel) + '</span>' +
+          '</div>' +
+          (l.ua ? '<div style="color:var(--vp-text-faint);font-size:11px;margin-top:3px;word-break:break-all">' + esc(l.ua) + '</div>' : '') +
+        '</div>'
+      ).join('');
+
+      if (pagerEl && infoEl && prevBtn && nextBtn) {
+        if (secState.total > secState.pageSize || secState.page > 1) {
+          pagerEl.classList.remove('hidden');
+          infoEl.textContent = '第 ' + secState.page + ' / ' + secState.totalPages + ' 页 · 共 ' + secState.total + ' 条';
+          prevBtn.disabled = secState.page <= 1;
+          nextBtn.disabled = secState.page >= secState.totalPages;
+        } else {
+          pagerEl.classList.add('hidden');
+        }
+      }
+    }
+
+    async function loadSecurityLogs(page) {
+      const targetPage = Math.max(1, page || 1);
+      try {
+        const res = await fetch('/api/account/security-logs?page=' + targetPage + '&pageSize=' + secState.pageSize, { cache: 'no-store' });
+        const d = await res.json();
+        if (!res.ok || !d.ok) { toast(d.error || '加载安全记录失败', 2500, 'error'); return; }
+        renderSecurityLogs(d.items || [], d);
+      } catch (_) {
+        toast('加载安全记录失败', 2500, 'error');
+      }
+    }
+
+    document.getElementById('btn-sec-prev')?.addEventListener('click', () => {
+      if (secState.page > 1) loadSecurityLogs(secState.page - 1);
+    });
+    document.getElementById('btn-sec-next')?.addEventListener('click', () => {
+      if (secState.page < secState.totalPages) loadSecurityLogs(secState.page + 1);
+    });
+
+    async function loadOverview() {
+      try {
+        const res = await fetch('/api/account/overview', { cache: 'no-store' });
+        const d = await res.json();
+        if (!res.ok || !d.ok) { toast(d.error || '加载账号数据失败', 2500, 'error'); return; }
+        renderOverview(d);
+        if (window.location.hash === '#tg') {
+          const el = document.getElementById('tg');
+          if (el) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            el.classList.add('set-highlight');
+            setTimeout(() => el.classList.remove('set-highlight'), 1800);
+          }
+        }
+      } catch (_) {
+        toast('加载账号数据失败', 2500, 'error');
+      }
+    }
+
+    document.getElementById('btn-save-profile')?.addEventListener('click', async () => {
+      const btn = document.getElementById('btn-save-profile');
+      const name = document.getElementById('set-name-input')?.value?.trim() || '';
+      if (!name || name.length > 32) { toast('昵称长度需为 1 ~ 32 个字符', 2500, 'error'); return; }
+      const done = btnLoading(btn, '保存中...');
+      try {
+        const res = await fetch('/api/account/profile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': '<%= csrfToken %>' },
+          body: JSON.stringify({ name })
+        });
+        const d = await res.json();
+        if (res.ok && d.ok) {
+          const navName = document.getElementById('nav-settings-name');
+          if (navName) navName.textContent = d.name;
+          toast('✅ 昵称已更新'); loadOverview();
+        } else toast(d.error || '保存失败', 2500, 'error');
+      } catch (_) { toast('网络错误', 2500, 'error'); }
+      finally { done(); }
+    });
+
+    document.getElementById('btn-change-pw')?.addEventListener('click', async () => {
+      const btn = document.getElementById('btn-change-pw');
+      const currentPassword = document.getElementById('set-cur-pw')?.value || '';
+      const newPassword = document.getElementById('set-new-pw')?.value || '';
+      const confirmPassword = document.getElementById('set-confirm-pw')?.value || '';
+      if (!currentPassword) { toast('请输入当前密码', 2500, 'error'); return; }
+      if (newPassword.length < 8 || newPassword.length > 128) { toast('新密码长度需为 8 ~ 128 位', 2500, 'error'); return; }
+      if (newPassword !== confirmPassword) { toast('两次输入的新密码不一致', 2500, 'error'); return; }
+
+      const done = btnLoading(btn, '提交中...');
+      try {
+        const res = await fetch('/api/account/change-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': '<%= csrfToken %>' },
+          body: JSON.stringify({ currentPassword, newPassword, confirmPassword })
+        });
+        const d = await res.json();
+        if (res.ok && d.ok) {
+          document.getElementById('set-cur-pw').value = '';
+          document.getElementById('set-new-pw').value = '';
+          document.getElementById('set-confirm-pw').value = '';
+          toast('✅ 密码已修改'); loadOverview();
+        } else toast(d.error || '修改失败', 2500, 'error');
+      } catch (_) { toast('网络错误', 2500, 'error'); }
+      finally { done(); }
+    });
+
+    const CSRF = '<%= csrfToken %>';
+    const bindEmailModal = document.getElementById('bind-email-modal');
+    const bindEmailInput = document.getElementById('bind-email-input');
+    const bindCodeInput = document.getElementById('bind-email-code');
+    const btnSendBindCode = document.getElementById('btn-send-bind-code');
+    const btnSubmitBindEmail = document.getElementById('btn-submit-bind-email');
+    let bindCooldownTimer = null;
+
+    function startBindCooldown(sec) {
+      let left = sec;
+      clearInterval(bindCooldownTimer);
+      if (btnSendBindCode) {
+        btnSendBindCode.disabled = true;
+        btnSendBindCode.textContent = left + 's';
+      }
+      bindCooldownTimer = setInterval(() => {
+        left--;
+        if (left <= 0) {
+          clearInterval(bindCooldownTimer);
+          if (btnSendBindCode) { btnSendBindCode.disabled = false; btnSendBindCode.textContent = '发送验证码'; }
+        } else if (btnSendBindCode) {
+          btnSendBindCode.textContent = left + 's';
+        }
+      }, 1000);
+    }
+
+    function openBindEmailModal(curEmail, mode) {
+      const titleEl = document.getElementById('bind-email-title');
+      const subEl = document.getElementById('bind-email-sub');
+      if (titleEl) titleEl.textContent = mode === 'verify' ? '验证绑定邮箱' : '绑定邮箱';
+      if (subEl) subEl.textContent = mode === 'verify' ? '如旧邮箱无法接收验证码，可直接修改为新邮箱并验证。' : '验证后可在此设置密码，同时保留 NodeLoc 联合登录。';
+      if (bindEmailInput) bindEmailInput.value = curEmail || '';
+      if (bindCodeInput) bindCodeInput.value = '';
+      if (bindEmailModal) {
+        bindEmailModal.classList.remove('hidden');
+        bindEmailModal.style.display = 'flex';
+      }
+      setTimeout(() => bindEmailInput?.focus(), 50);
+    }
+    function closeBindEmailModal() {
+      if (bindEmailModal) {
+        bindEmailModal.style.display = 'none';
+        bindEmailModal.classList.add('hidden');
+      }
+    }
+
+    document.getElementById('btn-open-bind-email')?.addEventListener('click', (e) => {
+      const btn = e.currentTarget;
+      openBindEmailModal(btn.dataset.curEmail || '', btn.dataset.mode || 'bind');
+    });
+    document.getElementById('bind-email-close')?.addEventListener('click', closeBindEmailModal);
+    document.getElementById('bind-email-cancel')?.addEventListener('click', closeBindEmailModal);
+    bindEmailModal?.addEventListener('click', (e) => { if (e.target === bindEmailModal) closeBindEmailModal(); });
+
+    btnSendBindCode?.addEventListener('click', async () => {
+      const email = String(bindEmailInput?.value || '').trim();
+      if (!email) { toast('请输入邮箱地址', 2200, 'error'); return; }
+      btnSendBindCode.disabled = true;
+      btnSendBindCode.textContent = '发送中...';
+      try {
+        const res = await fetch('/api/account/email/send-code', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
+          body: JSON.stringify({ email }),
+        });
+        const d = await res.json();
+        if (!d.ok) {
+          toast(d.error || '发送失败', 2600, 'error');
+          btnSendBindCode.disabled = false;
+          btnSendBindCode.textContent = '发送验证码';
+          return;
+        }
+        toast('✅ 验证码已发送，请查收邮件');
+        startBindCooldown(60);
+      } catch (_) {
+        toast('网络错误，请重试', 2400, 'error');
+        btnSendBindCode.disabled = false;
+        btnSendBindCode.textContent = '发送验证码';
+      }
+    });
+
+    btnSubmitBindEmail?.addEventListener('click', async () => {
+      const email = String(bindEmailInput?.value || '').trim();
+      const code = String(bindCodeInput?.value || '').trim();
+      if (!email || !code) { toast('请填写邮箱和验证码', 2200, 'error'); return; }
+      btnSubmitBindEmail.disabled = true;
+      try {
+        const res = await fetch('/api/account/email/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
+          body: JSON.stringify({ email, code }),
+        });
+        const d = await res.json();
+        if (!d.ok) { toast(d.error || '验证失败', 2600, 'error'); return; }
+        toast('✅ 邮箱验证成功，现在可以设置登录密码了');
+        closeBindEmailModal();
+        loadOverview();
+      } catch (_) {
+        toast('网络错误，请重试', 2400, 'error');
+      } finally {
+        btnSubmitBindEmail.disabled = false;
+      }
+    });
+
+    document.getElementById('btn-set-init-pw')?.addEventListener('click', async () => {
+      const newPassword = document.getElementById('set-init-new-pw')?.value || '';
+      const confirmPassword = document.getElementById('set-init-confirm-pw')?.value || '';
+      if (newPassword.length < 8 || newPassword.length > 128) { toast('密码长度需为 8 ~ 128 位', 2400, 'error'); return; }
+      if (newPassword !== confirmPassword) { toast('两次输入的密码不一致', 2400, 'error'); return; }
+      const btn = document.getElementById('btn-set-init-pw');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch('/api/account/set-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
+          body: JSON.stringify({ newPassword, confirmPassword }),
+        });
+        const d = await res.json();
+        if (!d.ok) { toast(d.error || '设置失败', 2600, 'error'); return; }
+        toast('✅ 登录密码设置成功，现在可用邮箱+密码登录');
+        document.getElementById('set-init-new-pw').value = '';
+        document.getElementById('set-init-confirm-pw').value = '';
+        loadOverview();
+      } catch (_) {
+        toast('网络错误，请重试', 2400, 'error');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    loadOverview();
+  </script>
+
+  <style nonce="<%= nonce %>">
+    .set-grid{display:grid;grid-template-columns:1fr;gap:16px}
+    @media(min-width:1024px){.set-grid{grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch}}
+    @media(min-width:1024px){.set-card-wide{grid-column:1 / -1}}
+    .set-ticket-box{display:flex;flex-direction:column;gap:12px;justify-content:space-between}
+    @media(min-width:640px){.set-ticket-box{flex-direction:row;align-items:center}}
+    .set-card{display:flex;flex-direction:column;height:100%;min-width:0}
+    .set-card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:26px;margin-bottom:12px}
+    .set-card-title{margin:0;font-size:15px;font-weight:700;color:#1d1d1f;letter-spacing:-0.015em}
+    .set-info-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:1fr;gap:10px;margin-bottom:12px}
+    .set-info-grid-grow{flex:1}
+    .set-info-box{min-width:0;background:rgba(255,255,255,0.48);border:1px solid var(--vp-border-subtle);border-radius:14px;padding:11px 13px;display:flex;flex-direction:column;justify-content:center;gap:4px}
+    .set-info-box span{font-size:11px;color:var(--vp-text-faint)}
+    .set-info-box strong{font-size:13px;color:#1d1d1f;font-weight:600;word-break:break-word}
+    .set-sub-box{background:rgba(255,255,255,0.42);border:1px solid var(--vp-border-subtle);border-radius:16px;padding:14px}
+    .set-divider-top{border-top:1px solid var(--vp-border-subtle);margin-top:auto}
+    .set-row{display:flex;gap:8px;align-items:center}
+    .set-stack{display:flex;flex-direction:column;gap:8px}
+    .set-pw-grid{display:grid;grid-template-columns:1fr;gap:8px}
+    @media(min-width:640px){.set-pw-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+    .set-inp{width:100%;min-width:0;background:rgba(255,255,255,0.68);color:#1d1d1f;padding:10px 12px;border-radius:12px;border:1px solid var(--vp-border-subtle);font-size:13px;outline:none}
+    .set-inp:focus{background:#fff;border-color:#1d1d1f;box-shadow:0 0 0 3px rgba(29,29,31,0.08)}
+    .set-pw-wrap{position:relative}
+    .set-inp-pw{padding-right:38px}
+    .set-pw-eye{position:absolute;right:10px;top:50%;transform:translateY(-50%);background:none;border:none;color:rgba(29,29,31,0.45);cursor:pointer;padding:2px;font-size:14px}
+    .set-pw-eye:hover{color:#1d1d1f}
+    .set-traffic-box{flex:1;display:flex;flex-direction:column;justify-content:center}
+    .set-traffic-list{display:flex;flex-direction:column;gap:12px}
+    .set-sec-list{flex:1;display:flex;flex-direction:column;gap:8px;min-height:220px;max-height:360px;overflow-y:auto;padding-right:2px}
+    .set-sec-item{background:rgba(255,255,255,0.54);border:1px solid var(--vp-border-subtle);border-radius:13px;padding:10px 12px;overflow-wrap:anywhere}
+    .set-row .vp-btn-sm{flex-shrink:0}
+    @media(max-width:639px){.set-info-box{padding:9px 10px}.set-info-box strong{font-size:12px}}
+    .set-pager{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;padding-top:12px;border-top:1px solid var(--vp-border-subtle);flex-wrap:wrap}
+    .set-pager-info{font-size:12px;color:var(--vp-text-faint)}
+    .set-pager-btns{display:flex;gap:8px}
+    .set-highlight{box-shadow:0 0 0 2.5px rgba(3,105,161,0.45);border-radius:16px}
+  </style>
+
+<%- include('partials/foot') %>

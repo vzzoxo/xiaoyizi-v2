@@ -1,0 +1,1859 @@
+const net = require('net');
+const db = require('./database');
+const { notify, send: notifySend, escTg: _escTg } = require('./notify');
+const escTg = typeof _escTg === 'function' ? _escTg : (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const logger = require('./logger');
+const { nowUtcIso, toSqlUtc, dateKeyInTimeZone, dateKeyDaysAgo, formatDateTimeInTimeZone } = require('../utils/time');
+
+// 模块级缓存（替代 global 变量）
+const _trafficNotifiedCache = new Set();
+// 节点连续失败计数（防抖用，连续 N 次失败才通知掉线）
+const _nodeFailCount = new Map();
+// Xray 自动重启计数（连续重启 N 次仍未恢复才通知管理员）
+const _xrayRestartCount = new Map();
+// 资源告警去重缓存：`${nodeId}_${type}` → 上次告警时间戳
+const _resourceAlertCache = new Map();
+const _resourceConsecutiveCount = new Map();
+const RESOURCE_LOAD_FAIL_THRESHOLD = 3;
+const RESOURCE_LOAD_MIN_CPU_PERCENT = 60;
+// 用户并发多节点观察（仅记录，不自动封禁）
+function parseEnvNonNegInt(raw, fallback) {
+  if (raw === undefined || raw === '') return fallback;
+  const parsed = parseInt(raw, 10);
+  return Number.isFinite(parsed) ? Math.max(0, parsed) : fallback;
+}
+const _userConcurrentUsage = new Map();
+const USER_MULTI_NODE_WINDOW_MS = Math.max(10000, parseInt(process.env.USER_MULTI_NODE_WINDOW_MS || '120000', 10) || 120000);
+const USER_MULTI_NODE_MIN_NODES = Math.max(2, parseInt(process.env.USER_MULTI_NODE_MIN_NODES || '3', 10) || 3);
+const USER_MULTI_NODE_ALERT_COOLDOWN_MS = Math.max(60000, parseInt(process.env.USER_MULTI_NODE_ALERT_COOLDOWN_MS || '600000', 10) || 600000);
+const USER_MULTI_NODE_MAX_USERS = Math.max(1000, parseInt(process.env.USER_MULTI_NODE_MAX_USERS || '50000', 10) || 50000);
+// 每台并发物理机在窗口内的最小有效流量（默认 2MB，过滤测速/小包分流）
+const USER_MULTI_NODE_PER_HOST_MIN_BYTES = parseEnvNonNegInt(process.env.USER_MULTI_NODE_PER_HOST_MIN_BYTES, 2097152);
+// 达标并发物理机在窗口内的总流量门槛（默认 50MB）
+const USER_MULTI_NODE_TRAFFIC_THRESHOLD_BYTES = parseEnvNonNegInt(process.env.USER_MULTI_NODE_TRAFFIC_THRESHOLD_BYTES, 52428800);
+const USER_MULTI_NODE_BUCKET_MS = 10000;
+const RESOURCE_ALERT_SETTINGS_TTL_MS = Math.max(10000, parseInt(process.env.RESOURCE_ALERT_SETTINGS_TTL_MS || '30000', 10) || 30000);
+const TRAFFIC_EXCEED_SETTINGS_TTL_MS = Math.max(10000, parseInt(process.env.TRAFFIC_EXCEED_SETTINGS_TTL_MS || '30000', 10) || 30000);
+const AUTO_RESTART_SETTINGS_TTL_MS = Math.max(10000, parseInt(process.env.AUTO_RESTART_SETTINGS_TTL_MS || '30000', 10) || 30000);
+const HEALTH_SLOW_LOG_MS = Math.max(50, parseInt(process.env.HEALTH_SLOW_LOG_MS || '200', 10) || 200);
+const HEALTH_AUDIT_FLUSH_MS = Math.max(50, parseInt(process.env.HEALTH_AUDIT_FLUSH_MS || '250', 10) || 250);
+const HEALTH_AUDIT_FLUSH_MAX = Math.max(10, parseInt(process.env.HEALTH_AUDIT_FLUSH_MAX || '50', 10) || 50);
+const NODE_RECOVERY_NOTIFY_WINDOW_MS = Math.max(60000, parseInt(process.env.NODE_RECOVERY_NOTIFY_WINDOW_MS || '300000', 10) || 300000);
+
+// TCP 端口探测
+function checkPort(host, port, timeout = 5000) {
+  return new Promise((resolve) => {
+    const socket = new net.Socket();
+    let resolved = false;
+    socket.setTimeout(timeout);
+    socket.on('connect', () => { resolved = true; socket.destroy(); resolve(true); });
+    socket.on('timeout', () => { if (!resolved) { resolved = true; socket.destroy(); resolve(false); } });
+    socket.on('error', () => { if (!resolved) { resolved = true; socket.destroy(); resolve(false); } });
+    socket.connect(port, host);
+  });
+}
+
+// 在线用户共享缓存
+// 在线用户滑动窗口：默认 3 分钟内累计有效流量达到 32KB 才计为在线（过滤客户端自动测速探测流量）
+const ONLINE_USER_WINDOW_MS = Math.max(30000, parseInt(process.env.ONLINE_USER_WINDOW_MS || '180000', 10) || 180000);
+// 缓存 TTL 不得小于滑动窗口，避免节点在窗口期内被误清空
+const ONLINE_CACHE_TTL_MS = Math.max(
+  ONLINE_USER_WINDOW_MS,
+  parseInt(process.env.ONLINE_CACHE_TTL_MS || String(ONLINE_USER_WINDOW_MS), 10) || ONLINE_USER_WINDOW_MS
+);
+const ONLINE_USER_MIN_BYTES = Math.max(0, (() => {
+  const raw = process.env.ONLINE_USER_MIN_BYTES;
+  if (raw === undefined || raw === '') return 32768;
+  const parsed = parseInt(raw, 10);
+  return Number.isFinite(parsed) ? parsed : 32768;
+})());
+const ONLINE_USER_BUCKET_MS = 10000;
+const ONLINE_VALID_USER_CACHE_TTL_MS = Math.max(1000, parseInt(process.env.ONLINE_VALID_USER_CACHE_TTL_MS || '10000', 10) || 10000);
+const _onlineCache = { full: null, summary: null, ts: 0 };
+const _onlineUserCheckCache = { ts: 0, validIds: new Set(), usernames: new Map(), checkedIds: new Set() };
+// 每个节点的用户窗口流量分桶: nodeId -> Map<userId, Array<{ slot: number, bytes: number }>>
+const _nodeUserTrafficWindow = new Map();
+const NODE_SNAPSHOT_TTL_MS = Math.max(3000, parseInt(process.env.NODE_SNAPSHOT_TTL_MS || '5000', 10) || 5000);
+const _nodeSnapshotCache = { ts: 0, nodes: [], byId: new Map(), byHost: new Map() };
+const _resourceAlertSettingsCache = { ts: 0, value: null };
+const _trafficExceedSettingsCache = { ts: 0, value: null };
+const _autoRestartSettingsCache = { ts: 0, value: null };
+const _nodeRecoveryNotifyCache = new Map();
+const _bufferedAuditLogs = [];
+const _bufferedObserveEvents = [];
+let _auditFlushTimer = null;
+
+function getNodeSnapshot(force = false) {
+  const now = Date.now();
+  if (!force && _nodeSnapshotCache.nodes.length > 0 && now - _nodeSnapshotCache.ts < NODE_SNAPSHOT_TTL_MS) {
+    return _nodeSnapshotCache;
+  }
+  const nodes = db.getAllNodes();
+  const byId = new Map();
+  const byHost = new Map();
+  for (const node of nodes) {
+    byId.set(node.id, node);
+    const host = getNodeHost(node);
+    if (!host) continue;
+    if (!byHost.has(host)) byHost.set(host, []);
+    byHost.get(host).push(node);
+  }
+  _nodeSnapshotCache.ts = now;
+  _nodeSnapshotCache.nodes = nodes;
+  _nodeSnapshotCache.byId = byId;
+  _nodeSnapshotCache.byHost = byHost;
+  return _nodeSnapshotCache;
+}
+
+function getResourceAlertSettings() {
+  const now = Date.now();
+  if (_resourceAlertSettingsCache.value && now - _resourceAlertSettingsCache.ts < RESOURCE_ALERT_SETTINGS_TTL_MS) {
+    return _resourceAlertSettingsCache.value;
+  }
+  const rawDisk = db.getSetting('resource_alert_disk');
+  const rawMem = db.getSetting('resource_alert_mem');
+  const rawLoad = db.getSetting('resource_alert_load');
+  const rawCooldown = db.getSetting('resource_alert_cooldown');
+  const parseThreshold = (raw, fallback) => {
+    if (raw === undefined || raw === null || raw === '') return fallback;
+    const n = parseFloat(raw);
+    return Number.isFinite(n) && n >= 0 ? n : fallback;
+  };
+  const diskThreshold = parseThreshold(rawDisk, 90);
+  const memThreshold = parseThreshold(rawMem, 90);
+  const loadThreshold = parseThreshold(rawLoad, 2);
+  const parsedCooldown = parseInt(rawCooldown, 10);
+  const cooldownMin = Number.isFinite(parsedCooldown) && parsedCooldown >= 1 ? parsedCooldown : 60;
+  const value = {
+    diskThreshold,
+    memThreshold,
+    loadThreshold,
+    cooldownMs: cooldownMin * 60 * 1000,
+  };
+  _resourceAlertSettingsCache.ts = now;
+  _resourceAlertSettingsCache.value = value;
+  return value;
+}
+
+function getTrafficExceedSettings() {
+  const now = Date.now();
+  if (_trafficExceedSettingsCache.value && now - _trafficExceedSettingsCache.ts < TRAFFIC_EXCEED_SETTINGS_TTL_MS) {
+    return _trafficExceedSettingsCache.value;
+  }
+  const action = db.getSetting('traffic_exceed_action') || 'notify';
+  const thresholdGb = parseFloat(db.getSetting('traffic_exceed_threshold_gb')) || 20;
+  const hardLimitGb = parseFloat(db.getSetting('traffic_exceed_hard_limit_gb')) || 50;
+  const trafficFreezeEnabled = db.getSetting('auto_freeze_traffic_enabled') === 'true';
+  const value = {
+    action,
+    thresholdGb,
+    hardLimitGb,
+    thresholdBytes: thresholdGb * 1073741824,
+    hardLimitBytes: hardLimitGb * 1073741824,
+    trafficFreezeEnabled,
+  };
+  _trafficExceedSettingsCache.ts = now;
+  _trafficExceedSettingsCache.value = value;
+  return value;
+}
+
+function invalidateAutomationSettingsCache() {
+  _resourceAlertSettingsCache.ts = 0;
+  _resourceAlertSettingsCache.value = null;
+  _trafficExceedSettingsCache.ts = 0;
+  _trafficExceedSettingsCache.value = null;
+  _autoRestartSettingsCache.ts = 0;
+  _autoRestartSettingsCache.value = null;
+}
+
+function getAutoRestartSettings() {
+  const now = Date.now();
+  if (_autoRestartSettingsCache.value && now - _autoRestartSettingsCache.ts < AUTO_RESTART_SETTINGS_TTL_MS) {
+    return _autoRestartSettingsCache.value;
+  }
+  const value = {
+    autoRestartEnabled: db.getSetting('auto_restart_xray') !== 'false',
+    maxRestarts: parseInt(db.getSetting('auto_restart_max'), 10) || 2,
+  };
+  _autoRestartSettingsCache.ts = now;
+  _autoRestartSettingsCache.value = value;
+  return value;
+}
+
+function logSlowHealthStep(step, startedAt, extra = {}) {
+  const durationMs = Date.now() - startedAt;
+  if (durationMs < HEALTH_SLOW_LOG_MS) return;
+  logger.warn({ step, durationMs, ...extra }, 'health 慢路径');
+}
+
+function flushBufferedHealthWrites() {
+  if (_auditFlushTimer) {
+    clearTimeout(_auditFlushTimer);
+    _auditFlushTimer = null;
+  }
+  if (_bufferedAuditLogs.length === 0 && _bufferedObserveEvents.length === 0) return;
+
+  const auditRows = _bufferedAuditLogs.splice(0, _bufferedAuditLogs.length);
+  const observeRows = _bufferedObserveEvents.splice(0, _bufferedObserveEvents.length);
+
+  try {
+    const d = db.getDb();
+    d.transaction(() => {
+      if (auditRows.length > 0) {
+        const stmt = d.prepare('INSERT INTO audit_log (user_id, action, detail, ip, created_at) VALUES (?, ?, ?, ?, ?)');
+        for (const row of auditRows) {
+          stmt.run(row.userId, row.action, row.detail, row.ip, row.createdAt);
+        }
+      }
+      if (observeRows.length > 0) {
+        const stmt = d.prepare(`
+          INSERT INTO user_multi_node_observe_event
+            (user_id, username, node_count, nodes_sample, window_seconds, total_traffic_bytes, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const row of observeRows) {
+          stmt.run(row.userId, row.username, row.nodeCount, row.nodesSample, row.windowSeconds, row.totalTrafficBytes, row.createdAt);
+        }
+      }
+    })();
+  } catch (err) {
+    logger.warn({ err, auditRows: auditRows.length, observeRows: observeRows.length }, '批量写入 health 审计事件失败');
+    for (const row of auditRows) {
+      try { db.addAuditLog(row.userId, row.action, row.detail, row.ip); } catch (_) {}
+    }
+    for (const row of observeRows) {
+      try {
+        db.addUserMultiNodeObserveEvent(row);
+      } catch (_) {}
+    }
+  }
+}
+
+function scheduleHealthWriteFlush() {
+  if (_auditFlushTimer) return;
+  _auditFlushTimer = setTimeout(() => flushBufferedHealthWrites(), HEALTH_AUDIT_FLUSH_MS);
+  if (typeof _auditFlushTimer.unref === 'function') _auditFlushTimer.unref();
+}
+
+function bufferSystemAuditLog(action, detail, ip = 'system') {
+  _bufferedAuditLogs.push({
+    userId: null,
+    action,
+    detail,
+    ip,
+    createdAt: toSqlUtc(),
+  });
+  if (_bufferedAuditLogs.length >= HEALTH_AUDIT_FLUSH_MAX) return flushBufferedHealthWrites();
+  scheduleHealthWriteFlush();
+}
+
+function bufferMultiNodeObserveEvent(input = {}) {
+  const userId = Number(input.userId || 0);
+  const nodeCount = Number(input.nodeCount || 0);
+  if (!userId || nodeCount <= 0) return;
+  _bufferedObserveEvents.push({
+    userId,
+    username: String(input.username || '').slice(0, 120),
+    nodeCount,
+    nodesSample: Array.isArray(input.nodesSample)
+      ? input.nodesSample.map((x) => String(x)).join(',').slice(0, 300)
+      : String(input.nodesSample || '').slice(0, 300),
+    windowSeconds: Number(input.windowSeconds || 0),
+    totalTrafficBytes: Number(input.totalTrafficBytes || 0),
+    createdAt: toSqlUtc(),
+  });
+  if (_bufferedObserveEvents.length >= HEALTH_AUDIT_FLUSH_MAX) return flushBufferedHealthWrites();
+  scheduleHealthWriteFlush();
+}
+
+function ensureOnlineCacheFull(now) {
+  if (!_onlineCache.full || now - _onlineCache.ts > ONLINE_CACHE_TTL_MS) {
+    _onlineCache.full = {
+      total: 0,
+      users: [],
+      nodes: [],
+      nodeIndex: new Map(),
+      nodeUsers: new Map(),
+      nodeUpdatedAt: new Map(),
+      validUserIds: null,
+      usernames: new Map(),
+    };
+    _onlineCache.ts = now;
+    _nodeUserTrafficWindow.clear();
+  }
+  return _onlineCache.full;
+}
+
+function getOnlineCache() {
+  const now = Date.now();
+  if (_onlineCache.summary && now - _onlineCache.ts > ONLINE_CACHE_TTL_MS) {
+    _onlineCache.summary = { online: 0, nodes: _onlineCache.summary.nodes || 0 };
+    _nodeUserTrafficWindow.clear();
+    if (_onlineCache.full?.nodes) {
+      for (const n of _onlineCache.full.nodes) n.count = 0;
+      _onlineCache.full.total = 0;
+      _onlineCache.full.users = [];
+      _onlineCache.full.nodeUsers?.clear();
+      _onlineCache.full.nodeUpdatedAt?.clear();
+      _onlineCache.full.validUserIds = null;
+      _onlineCache.full.usernames?.clear();
+    }
+  }
+  return _onlineCache;
+}
+
+function getNodeHost(node) {
+  return (node?.ssh_host || node?.host || '').trim();
+}
+
+function shouldNotifyNodeRecovery(node, now = Date.now()) {
+  const hostKey = getNodeHost(node) || String(node?.id || '');
+  const lastNotifiedAt = _nodeRecoveryNotifyCache.get(hostKey) || 0;
+  if (lastNotifiedAt && now - lastNotifiedAt < NODE_RECOVERY_NOTIFY_WINDOW_MS) {
+    return false;
+  }
+  _nodeRecoveryNotifyCache.set(hostKey, now);
+  if (_nodeRecoveryNotifyCache.size > 1000) {
+    for (const [key, ts] of _nodeRecoveryNotifyCache) {
+      if (now - ts >= NODE_RECOVERY_NOTIFY_WINDOW_MS) _nodeRecoveryNotifyCache.delete(key);
+    }
+  }
+  return true;
+}
+
+// 同机双协议节点（VLESS/SS）共享同一个 Agent/xray 时，用于状态与在线人数镜像
+function getPeerNodes(node) {
+  const host = getNodeHost(node);
+  if (!host) return [];
+  try {
+    const snapshot = getNodeSnapshot();
+    return (snapshot.byHost.get(host) || []).filter(n => n.id !== node.id);
+  } catch (err) {
+    logger.debug({ err, nodeId: node?.id }, '读取同机双协议节点失败，已忽略');
+    return [];
+  }
+}
+
+function updatePeerLastReport(peerNodes, now) {
+  if (!peerNodes || peerNodes.length === 0) return;
+  const stmt = db.getDb().prepare('UPDATE nodes SET agent_last_report = ? WHERE id = ?');
+  for (const peer of peerNodes) {
+    try { stmt.run(now, peer.id); } catch (err) {
+      logger.debug({ err, nodeId: peer?.id }, '更新双协议同机节点上报时间失败，已忽略');
+    }
+  }
+}
+
+function mirrorPeerState(peerNodes, status, remark, now, opts = {}) {
+  if (!peerNodes || peerNodes.length === 0) return;
+  const { isHy2Node = false, xrayAlive = true, hysteriaAlive = true } = opts;
+  for (const peer of peerNodes) {
+    try {
+      const peerIsHy2 = peer.protocol === 'hy2';
+      // 同机混合 Xray+Hy2 时，按各自服务存活状态判定，避免相互遮蔽
+      const peerAlive = peerIsHy2 === isHy2Node
+        ? Boolean(status)
+        : Boolean(peerIsHy2 ? hysteriaAlive : xrayAlive);
+      const peerServiceName = peerIsHy2 ? 'Hysteria' : 'Xray';
+      const peerRemark = peerAlive ? '' : `🔴 ${peerServiceName} 离线 (Agent)`;
+
+      // 不将因超限/手动停用的节点自动刷回 is_active = 1
+      const curRemark = String(peer.remark || '');
+      const isProtectedDisabled = !peer.is_active && (
+        curRemark.includes('流量上限') ||
+        curRemark.includes('手动停用') ||
+        curRemark.includes('部署')
+      );
+      if (isProtectedDisabled && peerAlive) {
+        db.getDb().prepare('UPDATE nodes SET agent_last_report = ? WHERE id = ?').run(now, peer.id);
+        continue;
+      }
+
+      db.updateNode(peer.id, {
+        is_active: peerAlive ? 1 : 0,
+        remark: peerRemark,
+        last_check: toSqlUtc(now),
+      });
+      db.getDb().prepare('UPDATE nodes SET agent_last_report = ? WHERE id = ?').run(now, peer.id);
+    } catch (err) {
+      logger.debug({ err, nodeId: peer?.id }, '镜像双协议节点状态失败，已忽略');
+    }
+  }
+}
+
+function upsertOnlineNodeCount(cache, nodeId, nodeName, count) {
+  if (!(cache.nodeIndex instanceof Map)) {
+    cache.nodeIndex = new Map(cache.nodes.map((n, i) => [n.nodeId, i]));
+  }
+  const idx = cache.nodeIndex.get(nodeId);
+  if (idx !== undefined && cache.nodes[idx] && cache.nodes[idx].nodeId === nodeId) {
+    cache.nodes[idx].count = count;
+    if (nodeName) cache.nodes[idx].nodeName = nodeName;
+  } else {
+    cache.nodeIndex.set(nodeId, cache.nodes.length);
+    cache.nodes.push({ nodeId, nodeName, count });
+  }
+}
+
+function refreshOnlineUserCache(userIds, now = Date.now()) {
+  const needsFullRefresh = !_onlineUserCheckCache.ts || (now - _onlineUserCheckCache.ts >= ONLINE_VALID_USER_CACHE_TTL_MS);
+  const missingIds = needsFullRefresh
+    ? userIds
+    : userIds.filter((id) => !_onlineUserCheckCache.checkedIds.has(id));
+
+  if (needsFullRefresh || missingIds.length > 0) {
+    try {
+      const rows = missingIds.length === 0
+        ? []
+        : (typeof db.getUserSummariesByIds === 'function')
+          ? db.getUserSummariesByIds(missingIds)
+          : (typeof db.getUsersByIds === 'function' ? db.getUsersByIds(missingIds) : []);
+
+      if (needsFullRefresh) {
+        _onlineUserCheckCache.validIds = new Set();
+        _onlineUserCheckCache.usernames = new Map();
+        _onlineUserCheckCache.checkedIds = new Set();
+        _onlineUserCheckCache.ts = now;
+      }
+      for (const id of missingIds) {
+        _onlineUserCheckCache.checkedIds.add(id);
+      }
+      for (const u of (rows || [])) {
+        const uid = parseInt(u?.id, 10);
+        if (!Number.isInteger(uid) || uid <= 0) continue;
+        if (u.is_blocked) continue;
+        _onlineUserCheckCache.validIds.add(uid);
+        if (u.username) _onlineUserCheckCache.usernames.set(uid, String(u.username));
+      }
+    } catch (err) {
+      logger.debug({ err }, '刷新在线用户有效性缓存失败，保留旧缓存');
+    }
+  }
+  return {
+    validIds: _onlineUserCheckCache.validIds,
+    usernames: _onlineUserCheckCache.usernames,
+  };
+}
+
+function rebuildOnlineUsersFromNodeMap(cache, snapshot = null, now = Date.now()) {
+  const rawUserIds = new Set();
+  for (const ids of cache.nodeUsers.values()) {
+    for (const rawUid of ids) {
+      const uid = parseInt(rawUid, 10);
+      if (Number.isInteger(uid) && uid > 0) rawUserIds.add(uid);
+    }
+  }
+
+  // 节流查询用户有效性（只查 id/username/is_blocked），避免每 2 秒 Agent 上报都 SELECT *
+  const { validIds, usernames } = refreshOnlineUserCache([...rawUserIds], now);
+  cache.validUserIds = new Set(validIds);
+  cache.usernames = new Map(usernames);
+
+  // 同步清理单节点计数中的已删除/已封禁用户，并只将启用节点计入 summary.online
+  const activeNodeMap = new Map();
+  const snap = snapshot || getNodeSnapshot();
+  for (const n of (snap?.nodes || [])) {
+    activeNodeMap.set(Number(n.id), !!n.is_active);
+  }
+  const activeOnlineUserIds = new Set();
+  const users = [];
+  for (const [nodeId, idSet] of cache.nodeUsers.entries()) {
+    const filtered = new Set();
+    for (const rawUid of idSet) {
+      const uid = parseInt(rawUid, 10);
+      if (Number.isInteger(uid) && uid > 0 && validIds.has(uid)) {
+        filtered.add(uid);
+      }
+    }
+    if (cache.nodes) {
+      const rowIdx = cache.nodeIndex?.get(nodeId);
+      if (rowIdx !== undefined && cache.nodes[rowIdx]) {
+        cache.nodes[rowIdx].count = filtered.size;
+      }
+    }
+    const isActive = activeNodeMap.size > 0 ? (activeNodeMap.get(Number(nodeId)) === true) : true;
+    if (isActive) {
+      for (const uid of filtered) activeOnlineUserIds.add(uid);
+    }
+  }
+
+  for (const uid of activeOnlineUserIds) {
+    users.push({ id: uid, username: usernames.get(uid) || `#${uid}` });
+  }
+  cache.users = users;
+  cache.total = activeOnlineUserIds.size;
+}
+
+function resolveOnlineSnapshot(rawNodes = null) {
+  const nodes = Array.isArray(rawNodes) ? rawNodes : db.getAllNodes();
+  const cache = getOnlineCache();
+  const nodeUsersMap = cache?.full?.nodeUsers;
+  const validUserIds = cache?.full?.validUserIds;
+  const usernames = cache?.full?.usernames;
+  const nodeOnlineCount = new Map();
+  const nodeOnlineUsers = new Map();
+  const activeUsers = new Set();
+
+  if (!(nodeUsersMap instanceof Map)) {
+    for (const n of nodes) {
+      const id = Number(n.id);
+      nodeOnlineCount.set(id, 0);
+      nodeOnlineUsers.set(id, []);
+    }
+    return {
+      totalOnline: Number(cache?.summary?.online || 0),
+      nodeOnlineCount,
+      nodeOnlineUsers,
+    };
+  }
+
+  for (const n of nodes) {
+    const id = Number(n.id);
+    if (!n.is_active) {
+      nodeOnlineCount.set(id, 0);
+      nodeOnlineUsers.set(id, []);
+      continue;
+    }
+    const setOnNode = nodeUsersMap.get(id);
+    const names = [];
+    let count = 0;
+    if (setOnNode) {
+      for (const rawUid of setOnNode) {
+        const uid = parseInt(rawUid, 10);
+        if (!Number.isInteger(uid) || uid <= 0) continue;
+        if (validUserIds instanceof Set && !validUserIds.has(uid)) continue;
+        count++;
+        activeUsers.add(uid);
+        if (names.length < 30) {
+          names.push((usernames instanceof Map && usernames.get(uid)) || `#${uid}`);
+        }
+      }
+    }
+    nodeOnlineCount.set(id, count);
+    nodeOnlineUsers.set(id, names);
+  }
+
+  return {
+    totalOnline: activeUsers.size,
+    nodeOnlineCount,
+    nodeOnlineUsers,
+  };
+}
+
+function pruneStaleOnlineNodeEntries(cache, now) {
+  for (const row of cache.nodes) {
+    const updatedAt = cache.nodeUpdatedAt.get(row.nodeId) || 0;
+    if (!updatedAt || now - updatedAt > ONLINE_CACHE_TTL_MS) {
+      cache.nodeUsers.set(row.nodeId, new Set());
+      _nodeUserTrafficWindow.delete(row.nodeId);
+      row.count = 0;
+    }
+  }
+}
+
+function appendTrafficBucket(buckets, slot, bytes) {
+  const last = buckets[buckets.length - 1];
+  if (last && last.slot === slot) {
+    last.bytes += bytes;
+  } else {
+    buckets.push({ slot, bytes });
+  }
+}
+
+function pruneAndSumTrafficBuckets(buckets, minSlot) {
+  let firstValid = 0;
+  while (firstValid < buckets.length && buckets[firstValid].slot < minSlot) {
+    firstValid++;
+  }
+  if (firstValid > 0) {
+    buckets.splice(0, firstValid);
+  }
+  let total = 0;
+  for (let i = 0; i < buckets.length; i++) {
+    total += buckets[i].bytes;
+  }
+  return total;
+}
+
+function cleanupConcurrentNodeState(now) {
+  const minSlot = Math.floor((now - USER_MULTI_NODE_WINDOW_MS) / USER_MULTI_NODE_BUCKET_MS);
+  const idleRetainMs = Math.max(USER_MULTI_NODE_WINDOW_MS, USER_MULTI_NODE_ALERT_COOLDOWN_MS);
+  for (const [userId, state] of _userConcurrentUsage) {
+    const map = state.hosts || state.nodes;
+    if (!map) { _userConcurrentUsage.delete(userId); continue; }
+    for (const [key, entry] of map) {
+      if (Array.isArray(entry.buckets)) {
+        pruneAndSumTrafficBuckets(entry.buckets, minSlot);
+        if (entry.buckets.length === 0) map.delete(key);
+      } else if (now - (entry.ts || 0) > USER_MULTI_NODE_WINDOW_MS) {
+        map.delete(key);
+      }
+    }
+    if (map.size === 0 && now - (state.updatedAt || 0) > idleRetainMs) {
+      _userConcurrentUsage.delete(userId);
+    }
+  }
+  if (_userConcurrentUsage.size <= USER_MULTI_NODE_MAX_USERS) return;
+  const sorted = [..._userConcurrentUsage.entries()].sort((a, b) => (a[1].updatedAt || 0) - (b[1].updatedAt || 0));
+  const removeCount = _userConcurrentUsage.size - USER_MULTI_NODE_MAX_USERS;
+  for (let i = 0; i < removeCount; i++) _userConcurrentUsage.delete(sorted[i][0]);
+}
+
+function trackConcurrentNodeUsage(nodeUserIdsMap, nodeUserTrafficMap, now) {
+  if (!nodeUserIdsMap || nodeUserIdsMap.size === 0) return;
+  const snapshot = getNodeSnapshot();
+
+  // 构建 nodeId → ssh_host 映射，用于按物理机器去重
+  const nodeHostMap = new Map();
+  for (const nodeId of nodeUserIdsMap.keys()) {
+    const n = snapshot.byId.get(nodeId);
+    nodeHostMap.set(nodeId, n?.ssh_host || n?.host || String(nodeId));
+  }
+
+  const currentByUser = new Map();
+  for (const [nodeId, uidSet] of nodeUserIdsMap) {
+    const host = nodeHostMap.get(nodeId);
+    for (const uid of uidSet) {
+      const traffic = (nodeUserTrafficMap?.get(nodeId)?.get(uid)) || 0;
+      if (traffic <= 0) continue;
+      if (!currentByUser.has(uid)) currentByUser.set(uid, new Map()); // host → { nodeIds, trafficBytes }
+      const userHosts = currentByUser.get(uid);
+      if (!userHosts.has(host)) userHosts.set(host, { nodeIds: new Set(), trafficBytes: 0 });
+      const entry = userHosts.get(host);
+      entry.nodeIds.add(nodeId);
+      entry.trafficBytes += traffic;
+    }
+  }
+
+  if (currentByUser.size === 0) return;
+
+  const currentSlot = Math.floor(now / USER_MULTI_NODE_BUCKET_MS);
+  const minSlot = Math.floor((now - USER_MULTI_NODE_WINDOW_MS) / USER_MULTI_NODE_BUCKET_MS);
+
+  for (const [userId, hostMap] of currentByUser) {
+    let state = _userConcurrentUsage.get(userId);
+    if (!state) {
+      state = { hosts: new Map(), lastAlertAt: 0, updatedAt: now };
+      _userConcurrentUsage.set(userId, state);
+    }
+    for (const [host, data] of hostMap) {
+      let hostState = state.hosts.get(host);
+      if (!hostState) {
+        hostState = { buckets: [], nodeIds: new Set(), updatedAt: now };
+        state.hosts.set(host, hostState);
+      }
+      for (const nid of data.nodeIds) hostState.nodeIds.add(nid);
+      appendTrafficBucket(hostState.buckets, currentSlot, data.trafficBytes);
+      hostState.updatedAt = now;
+    }
+
+    const qualifiedHosts = [];
+    let totalTrafficBytes = 0;
+    for (const [host, entry] of state.hosts) {
+      const windowBytes = pruneAndSumTrafficBuckets(entry.buckets, minSlot);
+      if (entry.buckets.length === 0) {
+        state.hosts.delete(host);
+        continue;
+      }
+      const meetsPerHost = USER_MULTI_NODE_PER_HOST_MIN_BYTES === 0
+        ? windowBytes > 0
+        : windowBytes >= USER_MULTI_NODE_PER_HOST_MIN_BYTES;
+      if (meetsPerHost) {
+        qualifiedHosts.push({ host, windowBytes, nodeIds: entry.nodeIds });
+        totalTrafficBytes += windowBytes;
+      }
+    }
+    state.updatedAt = now;
+
+    // 按有效并发物理机器数 + 达标物理机窗口总流量判断
+    if (
+      qualifiedHosts.length >= USER_MULTI_NODE_MIN_NODES
+      && totalTrafficBytes >= USER_MULTI_NODE_TRAFFIC_THRESHOLD_BYTES
+      && now - state.lastAlertAt >= USER_MULTI_NODE_ALERT_COOLDOWN_MS
+    ) {
+      try {
+        qualifiedHosts.sort((a, b) => b.windowBytes - a.windowBytes);
+        const user = db.getUserById(userId);
+        const allNodeIds = [];
+        for (const q of qualifiedHosts) {
+          for (const nid of q.nodeIds) allNodeIds.push(nid);
+        }
+        const windowSeconds = Math.round(USER_MULTI_NODE_WINDOW_MS / 1000);
+        bufferMultiNodeObserveEvent({
+          userId,
+          username: user?.username || '',
+          nodeCount: qualifiedHosts.length,
+          nodesSample: allNodeIds.slice(0, 20),
+          windowSeconds,
+          totalTrafficBytes,
+        });
+        state.lastAlertAt = now;
+        state.hosts.clear();
+      } catch (err) {
+        logger.debug({ err, userId }, '记录并发多节点观察事件失败，已忽略');
+      }
+    }
+  }
+
+  cleanupConcurrentNodeState(now);
+}
+
+function buildTagCache(nodeId) {
+  const cache = {};
+  try {
+    const rows = db.getDb().prepare('SELECT user_id, uuid FROM user_node_uuid WHERE node_id = ?').all(nodeId);
+    for (const row of rows) cache[row.uuid.slice(0, 8)] = row.user_id;
+  } catch (err) {
+    logger.debug({ err, nodeId }, '加载 user_node_uuid 标签映射失败，已忽略');
+  }
+  return cache;
+}
+
+function buildProtocolNodeMap(node, peerNodes) {
+  const map = { defaultNodeId: node.id };
+  const assign = (n) => {
+    if (!n) return;
+    if (n.protocol === 'vless' && n.network === 'ws') {
+      if (!map.wsNodeId) map.wsNodeId = n.id;
+    } else if (n.protocol === 'vless') {
+      if (!map.vlessNodeId) map.vlessNodeId = n.id;
+    }
+    if (n.protocol === 'ss' && !map.ssNodeId) map.ssNodeId = n.id;
+    if (n.protocol === 'hy2' && !map.hy2NodeId) map.hy2NodeId = n.id;
+  };
+  assign(node);
+  for (const peer of (peerNodes || [])) assign(peer);
+  return map;
+}
+
+function resolveTargetNodeId(record, protocolNodeMap) {
+  const proto = String(record?.proto || '').toLowerCase();
+  if (proto === 'ss') return protocolNodeMap.ssNodeId || protocolNodeMap.defaultNodeId;
+  if (proto === 'ws' || proto === 'w') return protocolNodeMap.wsNodeId || protocolNodeMap.vlessNodeId || protocolNodeMap.defaultNodeId;
+  if (proto === 'vless' || proto === 'v') return protocolNodeMap.vlessNodeId || protocolNodeMap.wsNodeId || protocolNodeMap.defaultNodeId;
+  if (proto === 'hy2') return protocolNodeMap.hy2NodeId || protocolNodeMap.defaultNodeId;
+  return protocolNodeMap.defaultNodeId;
+}
+
+// 保存流量记录到数据库
+function saveTrafficRecords(nodeId, records, routeCtx = null) {
+  if (!records || records.length === 0) return 0;
+  const snapshot = routeCtx?.nodeSnapshot || getNodeSnapshot();
+  const node = routeCtx?.node || snapshot.byId.get(nodeId) || db.getNodeById(nodeId);
+  if (!node) return 0;
+  const peerNodes = routeCtx?.peerNodes || getPeerNodes(node);
+  const protocolNodeMap = buildProtocolNodeMap(node, peerNodes);
+  const hasProtocolSplit = records.some(r => {
+    const p = String(r?.proto || '').toLowerCase();
+    return p === 'ss' || p === 'vless' || p === 'v' || p === 'ws' || p === 'w' || p === 'hy2';
+  });
+
+  const userTraffic = {};
+
+  // 兼容旧格式 tag → userId 映射缓存
+  let _tagCache = null;
+  function resolveTag(tag) {
+    if (!_tagCache) _tagCache = buildTagCache(nodeId);
+    return _tagCache[tag] || null;
+  }
+
+  const MAX_SINGLE_TRAFFIC_BYTES = 500 * 1024 * 1024 * 1024; // 单条上报上限 500 GB，防止异常或伪造数值污染计费
+  for (const r of records) {
+    let userId = r.userId;
+    // 兼容旧格式：通过 tag 反查 userId
+    if (!userId && r.tag) {
+      userId = resolveTag(r.tag);
+      if (!userId) continue; // 无法反查，跳过
+    }
+    const uid = parseInt(userId, 10);
+    if (!Number.isInteger(uid) || uid <= 0) continue;
+    const val = Number(r.value);
+    if (!Number.isFinite(val) || val <= 0 || val > MAX_SINGLE_TRAFFIC_BYTES) continue;
+
+    const targetNodeId = hasProtocolSplit
+      ? resolveTargetNodeId(r, protocolNodeMap)
+      : nodeId;
+
+    const key = `${targetNodeId}:${uid}`;
+    if (!userTraffic[key]) userTraffic[key] = { up: 0, down: 0 };
+    if (r.direction === 'uplink') userTraffic[key].up += val;
+    else userTraffic[key].down += val;
+  }
+  const batchItems = [];
+  for (const [key, traffic] of Object.entries(userTraffic)) {
+    const [targetNodeIdRaw, userIdRaw] = key.split(':');
+    const targetNodeId = parseInt(targetNodeIdRaw, 10);
+    const userId = parseInt(userIdRaw, 10);
+    if (!targetNodeId || !userId) continue;
+    if (traffic.up > 0 || traffic.down > 0) {
+      const tNode = (targetNodeId === nodeId) ? node : (snapshot.byId.get(targetNodeId) || db.getNodeById(targetNodeId));
+      const rawRate = (tNode && tNode.traffic_rate != null) ? Number(tNode.traffic_rate) : 1;
+      const rate = (Number.isFinite(rawRate) && rawRate >= 0 && rawRate <= 100) ? rawRate : 1;
+      const rawUp = Math.round(traffic.up);
+      const rawDown = Math.round(traffic.down);
+      const billedUp = Math.round(traffic.up * rate);
+      const billedDown = Math.round(traffic.down * rate);
+      const freeBytes = (rawUp + rawDown) - (billedUp + billedDown);
+      if (rawUp > 0 || rawDown > 0) {
+        batchItems.push({
+          userId,
+          nodeId: targetNodeId,
+          uplink: rawUp,
+          downlink: rawDown,
+          freeBytes,
+        });
+      }
+    }
+  }
+  if (batchItems.length === 0) return 0;
+  let count = 0;
+  if (typeof db.recordTrafficBatch === 'function') {
+    count = db.recordTrafficBatch(batchItems);
+  } else {
+    for (const item of batchItems) {
+      try {
+        db.recordTraffic(item.userId, item.nodeId, item.uplink, item.downlink);
+        count++;
+      } catch (err) {
+        logger.debug({ err: err.message, userId: item.userId, targetNodeId: item.nodeId }, '记录流量失败（实体可能已删除），已跳过');
+      }
+    }
+  }
+  // 检查同机节点流量上限
+  if (count > 0) {
+    checkNodeTrafficCap(nodeId);
+    // 检查用户总流量限额
+    const alertEnabled = db.getSetting('traffic_alert_enabled') === 'true';
+    const checkedUsers = new Set();
+    for (const item of batchItems) {
+      const userId = item.userId;
+      if (!userId || checkedUsers.has(userId)) continue;
+      checkedUsers.add(userId);
+      checkUserTrafficLimit(userId);
+      if (alertEnabled) checkUserDailyTrafficAlert(userId);
+    }
+  }
+  return count;
+}
+
+// 用户单日流量预警（独立于硬限额，给已绑定 TG 的用户私信提醒）
+const _trafficAlertNotified = new Map(); // userId → 上次通知日期 (YYYY-MM-DD)
+
+// 每天凌晨清理：保留今日条目，丢弃过期日期
+function cleanupTrafficAlertCache() {
+  try {
+    const today = require('../utils/time').dateKeyInTimeZone(new Date(), 'Asia/Shanghai');
+    let removed = 0;
+    for (const [uid, date] of _trafficAlertNotified) {
+      if (date !== today) {
+        _trafficAlertNotified.delete(uid);
+        removed++;
+      }
+    }
+    if (removed > 0) logger.debug({ removed, kept: _trafficAlertNotified.size }, 'trafficAlertCache cleaned');
+  } catch (_) { /* 忽略 */ }
+}
+setInterval(cleanupTrafficAlertCache, 60 * 60 * 1000).unref(); // 每小时清理一次
+
+function checkUserDailyTrafficAlert(userId) {
+  if (db.getSetting('traffic_alert_enabled') !== 'true') return;
+  const user = db.getUserById(userId);
+  if (!user || !user.telegram_id) return;
+  if (user.is_blocked || user.is_frozen) return;
+
+  const thresholdGb = parseFloat(db.getSetting('traffic_alert_threshold_gb'));
+  if (!Number.isFinite(thresholdGb) || thresholdGb <= 0) return;
+
+  // 今日已用流量（基于 traffic_daily 表）
+  const today = require('../utils/time').dateKeyInTimeZone(new Date(), 'Asia/Shanghai');
+  const row = db.getDb().prepare(
+    'SELECT COALESCE(SUM(uplink+downlink), 0) AS bytes FROM traffic_daily WHERE user_id = ? AND date = ?'
+  ).get(userId, today);
+  const todayGb = (row?.bytes || 0) / 1073741824;
+  if (todayGb < thresholdGb) return;
+
+  // 同一用户每日最多通知一次（含进程重启后从 audit_log 恢复去重）
+  if (_trafficAlertNotified.get(userId) === today) return;
+  _trafficAlertNotified.set(userId, today);
+  const alreadyAlerted = db.getDb().prepare(
+    "SELECT 1 FROM audit_log WHERE user_id = ? AND action = 'traffic_alert_notify' AND date(created_at, '+8 hours') = ? LIMIT 1"
+  ).get(userId, today);
+  if (alreadyAlerted) return;
+
+  notify.userTrafficAlert(user, todayGb, thresholdGb).then(ok => {
+    if (ok) {
+      db.addAuditLog(userId, 'traffic_alert_notify', `今日流量预警 ${todayGb.toFixed(2)} GB（阈值 ${thresholdGb} GB）`, 'system');
+    }
+  }).catch(() => {});
+}
+
+// 用户总流量限额检查
+function checkUserTrafficLimit(userId) {
+  const user = db.getUserById(userId);
+  if (!user || user.traffic_limit < 0) return;
+  if (!db.isTrafficExceeded(userId)) {
+    // 流量未超限：如果之前因流量冻结的，自动解冻
+    if (user.is_frozen && user.freeze_reason === 'traffic_limit') {
+      db.unfreezeUser(userId);
+      db.addAuditLog(null, 'traffic_limit_unfreeze', `流量限额恢复自动解冻: ${user.username}`, 'system');
+      notify.ops(`🔓 <b>用户流量已恢复</b>\n👤 用户：<b>${escTg(user.username)}</b>\n🛠️ 处理：已自动解冻恢复使用`);
+      try { require('./configEvents').emitSyncAll(); } catch (_) {}
+    }
+    return;
+  }
+  if (user.is_frozen) return; // 已冻结不重复处理
+  db.freezeUser(userId, 'traffic_limit');
+  const usedGb = ((db.getUserTraffic(userId).total_up || 0) + (db.getUserTraffic(userId).total_down || 0)) / 1073741824;
+  const limitGb = (user.traffic_limit / 1073741824).toFixed(2);
+  db.addAuditLog(null, 'traffic_limit_freeze', `流量限额用完自动冻结: ${user.username} (${usedGb.toFixed(2)}/${limitGb} GB)`, 'system');
+  notify.ops(`🔒 <b>用户流量已耗尽</b>\n👤 用户：<b>${escTg(user.username)}</b>\n📊 用量：<b>${usedGb.toFixed(2)} / ${limitGb} GB</b>\n🛠️ 处理：已自动冻结账号`);
+  try { require('./configEvents').emitSyncAll(); } catch (_) {}
+}
+
+// 节点流量上限检查（按同机 ssh_host 汇总）
+const _trafficCapNotified = new Set();
+let _lastTrafficCapResetMonth = -1;
+// 节点流量超限标记每月初重置（流量周期通常按月计算）
+function maybeResetTrafficCapNotified() {
+  try {
+    const now = new Date();
+    const month = now.getUTCFullYear() * 12 + now.getUTCMonth();
+    if (_lastTrafficCapResetMonth === -1) { _lastTrafficCapResetMonth = month; return; }
+    if (month !== _lastTrafficCapResetMonth) {
+      _trafficCapNotified.clear();
+      _lastTrafficCapResetMonth = month;
+      logger.info('节点流量超限缓存已按月重置');
+    }
+  } catch (_) { /* 忽略 */ }
+}
+setInterval(maybeResetTrafficCapNotified, 60 * 60 * 1000).unref(); // 每小时检查一次
+function checkNodeTrafficCap(nodeId) {
+  const snapshot = getNodeSnapshot();
+  const node = snapshot.byId.get(nodeId) || db.getNodeById(nodeId);
+  if (!node || !node.traffic_cap || node.traffic_cap <= 0) return;
+  const sshHost = node.ssh_host || node.host;
+  if (_trafficCapNotified.has(sshHost)) return;
+
+  const t = db.getHostTraffic(sshHost);
+  const total = (t.total_up || 0) + (t.total_down || 0);
+  if (total < node.traffic_cap) return;
+
+  _trafficCapNotified.add(sshHost);
+  // 停用同机所有节点
+  const peers = snapshot.nodes.filter(n => (n.ssh_host || n.host) === sshHost);
+  const names = [];
+  let agentNodeId = null;
+  for (const p of peers) {
+    if (p.is_active) {
+      db.updateNode(p.id, { is_active: 0, remark: '🚫 流量超限自动停用' });
+      names.push(p.name);
+    }
+    if (!agentNodeId) agentNodeId = p.id;
+  }
+  if (names.length) {
+    db.addAuditLog(null, 'node_traffic_cap', `流量超限停用: ${names.join(', ')} (${sshHost})`, 'system');
+    notify.ops(`🚫 <b>节点流量已达上限</b>\n📍 主机：<code>${escTg(sshHost)}</code>\n🌐 已停用：<b>${escTg(names.join('、'))}</b>`).catch(() => {});
+    // 远程停掉 Xray 和 Hysteria 服务（拆成两条独立指令避免触发 Agent shell 拦截），防止已连接用户继续跑流量
+    if (agentNodeId) {
+      const agentWs = require('./agent-ws');
+      if (agentWs.isAgentOnline(agentNodeId)) {
+        agentWs.sendCommand(agentNodeId, { type: 'exec', command: 'systemctl stop xray' }).catch(() => {});
+        agentWs.sendCommand(agentNodeId, { type: 'exec', command: 'systemctl stop hysteria-server' }).catch(() => {});
+      }
+    }
+  }
+}
+
+// 资源阈值告警检查（0 表示关闭该项；负载看 5 分钟均载 + CPU 交叉校验 + 连续防抖，过滤瞬时毛刺）
+function checkResourceThresholds(nodeId, nodeName, reportData) {
+  if (!reportData) return;
+  const now = Date.now();
+  const { diskUsage, memUsage, loadAvg, cpuUsage } = reportData;
+
+  // 统一提取数值：Agent 上报的 diskUsage/memUsage 可能是对象 { usagePercent } 或数字
+  const diskVal = typeof diskUsage === 'object' ? diskUsage?.usagePercent : diskUsage;
+  const memVal = typeof memUsage === 'object' ? memUsage?.usagePercent : memUsage;
+  // 负载优先采用 5 分钟平均负载（loadAvg[1]），避免 1 分钟瞬时 I/O 脉冲误报
+  const loadVal = Array.isArray(loadAvg)
+    ? (typeof loadAvg[1] === 'number' ? loadAvg[1] : loadAvg[0])
+    : loadAvg;
+  const cpuVal = typeof cpuUsage === 'object' ? cpuUsage?.usagePercent : cpuUsage;
+
+  const { diskThreshold, memThreshold, loadThreshold, cooldownMs } = getResourceAlertSettings();
+
+  const checks = [];
+  if (diskThreshold > 0 && typeof diskVal === 'number' && Number.isFinite(diskVal) && diskVal > diskThreshold) {
+    checks.push({ type: 'disk', label: '磁盘使用率', value: `${diskVal}%` });
+  }
+  if (memThreshold > 0 && typeof memVal === 'number' && Number.isFinite(memVal) && memVal > memThreshold) {
+    checks.push({ type: 'mem', label: '内存使用率', value: `${memVal}%` });
+  }
+
+  const loadStreakKey = `${nodeId}_load`;
+  const hasCpuMetric = typeof cpuVal === 'number' && Number.isFinite(cpuVal);
+  const isLoadHigh = loadThreshold > 0
+    && typeof loadVal === 'number'
+    && Number.isFinite(loadVal)
+    && loadVal > loadThreshold
+    && (!hasCpuMetric || cpuVal >= RESOURCE_LOAD_MIN_CPU_PERCENT);
+
+  if (isLoadHigh) {
+    const streak = (_resourceConsecutiveCount.get(loadStreakKey) || 0) + 1;
+    _resourceConsecutiveCount.set(loadStreakKey, streak);
+    if (streak >= RESOURCE_LOAD_FAIL_THRESHOLD) {
+      const displayVal = hasCpuMetric
+        ? `${loadVal.toFixed(2)} (CPU ${cpuVal.toFixed(1)}%)`
+        : loadVal.toFixed(2);
+      checks.push({ type: 'load', label: '5分钟负载', value: displayVal });
+    }
+  } else {
+    _resourceConsecutiveCount.delete(loadStreakKey);
+  }
+
+  for (const c of checks) {
+    const cacheKey = `${nodeId}_${c.type}`;
+    const lastAlert = _resourceAlertCache.get(cacheKey) || 0;
+    if (now - lastAlert < cooldownMs) continue;
+    _resourceAlertCache.set(cacheKey, now);
+    bufferSystemAuditLog(`resource_${c.type}_high`, `${nodeName}: ${c.label} ${c.value}`);
+    notify.ops(`⚠️ <b>节点资源告警</b>\n🌐 节点：<b>${escTg(nodeName)}</b>\n📈 指标：${escTg(c.label)} 达到 <b>${escTg(c.value)}</b>`);
+  }
+}
+
+// 流量超标检测（可配置策略）
+let _lastTrafficCheckTs = 0;
+const TRAFFIC_CHECK_INTERVAL_MS = 60000;
+
+function checkTrafficExceed() {
+  // 节流：每分钟最多执行一次（避免每次 Agent 心跳都跑聚合查询）
+  const now = Date.now();
+  if (now - _lastTrafficCheckTs < TRAFFIC_CHECK_INTERVAL_MS) return;
+  _lastTrafficCheckTs = now;
+
+  try {
+    const today = dateKeyInTimeZone(new Date(), 'Asia/Shanghai');
+    // 清理非今日缓存，避免 Set 长期增长
+    for (const key of _trafficNotifiedCache) {
+      if (!String(key).endsWith(`_${today}`)) _trafficNotifiedCache.delete(key);
+    }
+
+    // 读取可配置策略（提到循环外，避免重复读取）
+    const {
+      action,
+      thresholdGb,
+      hardLimitGb,
+      thresholdBytes,
+      hardLimitBytes,
+      trafficFreezeEnabled,
+    } = getTrafficExceedSettings();
+
+    const todayTraffic = db.getDb().prepare(`
+      SELECT t.user_id, u.username, SUM(t.uplink) as total_up, SUM(t.downlink) as total_down
+      FROM traffic_daily t JOIN users u ON t.user_id = u.id
+      WHERE t.date = ? GROUP BY t.user_id HAVING (total_up + total_down) >= ?
+    `).all(today, thresholdBytes);
+
+    let needSync = false;
+
+    for (const u of todayTraffic) {
+      const totalBytes = u.total_up + u.total_down;
+      const gb = (totalBytes / 1073741824).toFixed(2);
+
+      // 通知（每用户每天仅一次，含进程重启后从 audit_log 恢复去重）
+      const notifyKey = `traffic_notified_${u.user_id}_${today}`;
+      if (!_trafficNotifiedCache.has(notifyKey)) {
+        _trafficNotifiedCache.add(notifyKey);
+        const alreadyExceeded = db.getDb().prepare(
+          "SELECT 1 FROM audit_log WHERE action = 'traffic_exceed' AND detail LIKE ? AND date(created_at, '+8 hours') = ? LIMIT 1"
+        ).get(`用户 ${u.username} 今日流量超标:%`, today);
+        if (!alreadyExceeded) {
+          bufferSystemAuditLog('traffic_exceed', `用户 ${u.username} 今日流量超标: ${gb} GB`);
+          notify.trafficExceed(u.username, totalBytes, {
+            thresholdGb,
+            actionText: trafficFreezeEnabled ? (action === 'freeze' ? `超出 ${thresholdGb} GB 自动冻结` : `超出 ${hardLimitGb} GB 硬顶冻结`) : '仅通知不冻结',
+          });
+        }
+      }
+
+      // 冻结（独立于通知，每用户每天仅冻结一次，受开关控制）
+      if (!trafficFreezeEnabled) continue;
+      const freezeKey = `traffic_frozen_${u.user_id}_${today}`;
+      if (_trafficNotifiedCache.has(freezeKey)) continue;
+      const shouldFreeze = action === 'freeze'
+        ? totalBytes >= thresholdBytes
+        : totalBytes >= hardLimitBytes;
+      if (shouldFreeze) {
+        try {
+          db.freezeUser(u.user_id, 'traffic');
+          _trafficNotifiedCache.add(freezeKey);
+          needSync = true;
+          const limitGb = action === 'freeze' ? thresholdGb : hardLimitGb;
+          bufferSystemAuditLog('traffic_exceed_freeze', `流量超标自动冻结: ${u.username} (${gb} GB)`);
+          notify.ops(`🔒 <b>单日流量超标 · 已冻结</b>\n👤 用户：<b>${escTg(u.username)}</b>\n📊 今日用量：<b>${gb} GB</b>（阈值 ${limitGb} GB）`);
+        } catch (err) {
+          logger.debug({ err, userId: u.user_id }, '流量超标冻结用户失败');
+        }
+      }
+    }
+
+    // 有冻结发生时，统一同步一次配置到所有节点
+    if (needSync) {
+      try {
+        const { emitSyncAll } = require('./configEvents');
+        emitSyncAll();
+      } catch (syncErr) {
+        logger.warn({ err: syncErr }, '流量冻结后同步配置失败，节点可能仍允许已冻结用户');
+      }
+    }
+  } catch (e) {
+    logger.error({ err: e }, '流量超标检测失败');
+  }
+}
+
+function updateNodeTrafficWindow(nodeId, currentTraffic, now) {
+  let userWindowMap = _nodeUserTrafficWindow.get(nodeId);
+  if (!userWindowMap) {
+    userWindowMap = new Map();
+    _nodeUserTrafficWindow.set(nodeId, userWindowMap);
+  }
+  const currentSlot = Math.floor(now / ONLINE_USER_BUCKET_MS);
+  const windowBucketCount = Math.max(1, Math.floor(ONLINE_USER_WINDOW_MS / ONLINE_USER_BUCKET_MS));
+  // 精确包含 windowBucketCount 个桶（例如 180s / 10s = 18 个桶，避免两端包含变成 190s）
+  const minSlot = currentSlot - windowBucketCount + 1;
+
+  if (currentTraffic && currentTraffic.size > 0) {
+    for (const [rawUid, rawBytes] of currentTraffic) {
+      const uid = parseInt(rawUid, 10);
+      const bytes = Number(rawBytes);
+      if (!Number.isInteger(uid) || uid <= 0) continue;
+      if (!Number.isFinite(bytes) || bytes <= 0) continue;
+      let buckets = userWindowMap.get(uid);
+      if (!buckets) {
+        buckets = [];
+        userWindowMap.set(uid, buckets);
+      }
+      appendTrafficBucket(buckets, currentSlot, bytes);
+    }
+  }
+
+  const windowUsers = new Set();
+  for (const [uid, buckets] of userWindowMap) {
+    const windowBytes = pruneAndSumTrafficBuckets(buckets, minSlot);
+    if (buckets.length === 0 || !Number.isFinite(windowBytes)) {
+      userWindowMap.delete(uid);
+      continue;
+    }
+    if (ONLINE_USER_MIN_BYTES === 0 ? windowBytes > 0 : windowBytes >= ONLINE_USER_MIN_BYTES) {
+      windowUsers.add(uid);
+    }
+  }
+  return windowUsers;
+}
+
+// 更新在线用户缓存（从流量记录推断）
+function updateOnlineCache(nodeId, trafficRecords, routeCtx = null) {
+  const now = Number.isFinite(routeCtx?.now) ? routeCtx.now : Date.now();
+  const cache = ensureOnlineCacheFull(now);
+  const snapshot = routeCtx?.nodeSnapshot || getNodeSnapshot();
+  const node = routeCtx?.node || snapshot.byId.get(nodeId) || db.getNodeById(nodeId);
+  if (!node) return;
+  const peerNodes = routeCtx?.peerNodes || getPeerNodes(node);
+  const records = Array.isArray(trafficRecords) ? trafficRecords : [];
+  const protocolNodeMap = buildProtocolNodeMap(node, peerNodes);
+  const hasProtocolSplit = records.some(r => {
+    const p = String(r?.proto || '').toLowerCase();
+    return p === 'ss' || p === 'vless' || p === 'v' || p === 'ws' || p === 'w' || p === 'hy2';
+  });
+
+  const nodeUserIdsMap = new Map();
+  const nodeUserTrafficMap = new Map();
+  // 构建 tag→userId 缓存
+  let _tagCache = null;
+  function resolveTag(tag) {
+    if (!_tagCache) _tagCache = buildTagCache(nodeId);
+    return _tagCache[tag] || null;
+  }
+  for (const r of records) {
+    let rawUid = r.userId;
+    if (!rawUid && r.tag) {
+      rawUid = resolveTag(r.tag);
+    }
+    const uid = parseInt(rawUid, 10);
+    if (!Number.isInteger(uid) || uid <= 0) continue;
+    const val = Number(r.value);
+    if (!Number.isFinite(val) || val <= 0) continue;
+    const targetNodeId = hasProtocolSplit ? resolveTargetNodeId(r, protocolNodeMap) : nodeId;
+    if (!nodeUserIdsMap.has(targetNodeId)) nodeUserIdsMap.set(targetNodeId, new Set());
+    nodeUserIdsMap.get(targetNodeId).add(uid);
+    // 累加流量字节数
+    if (!nodeUserTrafficMap.has(targetNodeId)) nodeUserTrafficMap.set(targetNodeId, new Map());
+    const userTraffic = nodeUserTrafficMap.get(targetNodeId);
+    userTraffic.set(uid, (userTraffic.get(uid) || 0) + val);
+  }
+
+  // 兼容旧格式：仅在存在非空且无 proto 的旧记录时，镜像到同机 Xray 伙伴节点（绝不串台到独立的 hy2 节点）
+  if (records.length > 0 && !hasProtocolSplit && peerNodes.length > 0) {
+    const reporterUsers = nodeUserIdsMap.get(nodeId) || new Set();
+    const reporterTraffic = nodeUserTrafficMap.get(nodeId) || new Map();
+    if (reporterUsers.size > 0) {
+      for (const peer of peerNodes) {
+        if (peer.protocol === 'hy2' && node.protocol !== 'hy2') continue;
+        nodeUserIdsMap.set(peer.id, new Set(reporterUsers));
+        nodeUserTrafficMap.set(peer.id, new Map(reporterTraffic));
+      }
+    }
+  }
+
+  // 更新节点在线信息（滑动窗口：最近 N 秒内累计流量达到阈值才算在线）
+  const trackedNodes = [node, ...peerNodes];
+  for (const n of trackedNodes) {
+    const currentTraffic = nodeUserTrafficMap.get(n.id);
+    const windowUsers = updateNodeTrafficWindow(n.id, currentTraffic, now);
+    cache.nodeUsers.set(n.id, windowUsers);
+    cache.nodeUpdatedAt.set(n.id, now);
+    upsertOnlineNodeCount(cache, n.id, n.name, windowUsers.size);
+  }
+
+  pruneStaleOnlineNodeEntries(cache, now);
+
+  // 并发多节点观察（仅记审计日志，不自动封禁）
+  trackConcurrentNodeUsage(nodeUserIdsMap, nodeUserTrafficMap, now);
+
+  // 根据各节点最新在线集合重建总在线用户（节流校验有效性并只计入启用节点）
+  rebuildOnlineUsersFromNodeMap(cache, snapshot, now);
+  _onlineCache.summary = { online: cache.total, nodes: cache.nodes.length };
+  _onlineCache.ts = now;
+}
+
+/**
+ * 统一处理 Agent 上报数据
+ * 供 agent-ws.js 调用，集中所有节点状态更新、流量保存、通知等逻辑
+ */
+function updateFromAgentReport(nodeId, reportData) {
+  const reportStartedAt = Date.now();
+  const { xrayAlive, hysteriaAlive, cnReachable, ipv6Reachable, loadAvg, memUsage, diskUsage, cpuUsage, trafficRecords } = reportData;
+  const now = nowUtcIso();
+  const nodeSnapshot = getNodeSnapshot();
+  const node = nodeSnapshot.byId.get(nodeId) || db.getNodeById(nodeId);
+  if (!node) return;
+  const peerNodes = getPeerNodes(node);
+  const routeCtx = { node, peerNodes, nodeSnapshot };
+  // 共用 Agent 的同机节点也刷新上报时间，避免 SS 节点显示长期未上报
+  updatePeerLastReport(peerNodes, now);
+
+  // 判定节点状态（根据协议选择检测目标）
+  const isHy2Node = node.protocol === 'hy2';
+  const serviceAlive = isHy2Node ? hysteriaAlive : xrayAlive;
+  const serviceName = isHy2Node ? 'Hysteria' : 'Xray';
+  let status, remark;
+  if (!serviceAlive) {
+    status = 0;
+    remark = `🔴 ${serviceName} 离线 (Agent)`;
+  } else {
+    status = 1;
+    remark = '';
+  }
+
+  // ─── IPv6 连通性检测 ───
+  const ipv6FailKey = `ipv6_${nodeId}`;
+  const prevIpv6Fail = _nodeFailCount.get(ipv6FailKey) || 0;
+  if (status === 1 && (ipv6Reachable === false || ipv6Reachable === 0)) {
+    const newIpv6Fail = prevIpv6Fail + 1;
+    _nodeFailCount.set(ipv6FailKey, newIpv6Fail);
+    remark = remark ? `${remark} | 🌐 IPv6 不通` : '🌐 IPv6 不通';
+    if (newIpv6Fail === 3) {
+      bufferSystemAuditLog('node_ipv6_down', `${node.name}: IPv6 连通性异常（连续3次）`);
+      notify.ops(`🌐 <b>节点 IPv6 异常</b>\n🌐 节点：<b>${escTg(node.name)}</b>\n📌 说明：IPv4 正常，但 IPv6 不可达（IPv6 协议可能受影响）`);
+    }
+  } else if (ipv6Reachable === true || ipv6Reachable === 1) {
+    if (prevIpv6Fail >= 3) {
+      bufferSystemAuditLog('node_ipv6_recovered', `${node.name}: IPv6 恢复正常`);
+      notify.ops(`✅ <b>节点 IPv6 已恢复</b>\n🌐 节点：<b>${escTg(node.name)}</b>`);
+    }
+    _nodeFailCount.set(ipv6FailKey, 0);
+  }
+
+  // 防抖：连续失败计数，达到阈值才通知掉线
+  const FAIL_THRESHOLD = 3;
+  const prevFailCount = _nodeFailCount.get(nodeId) || 0;
+
+  if (status === 0) {
+    // 失败计数 +1
+    const newFailCount = prevFailCount + 1;
+    _nodeFailCount.set(nodeId, newFailCount);
+
+    if (newFailCount === FAIL_THRESHOLD) {
+      // 达到阈值，触发掉线通知（被墙判定已交由国内探针与零流量巡检负责）
+      logger.info({ nodeId, nodeName: node.name, failThreshold: FAIL_THRESHOLD, remark }, '[Agent] 节点连续失败达到阈值');
+      if (!serviceAlive) {
+        bufferSystemAuditLog('node_xray_down', `${node.name}: ${remark}（连续${FAIL_THRESHOLD}次）`);
+        // 服务离线：尝试自动重启（从 DB 读取配置）
+        const { autoRestartEnabled, maxRestarts } = getAutoRestartSettings();
+        const restartCount = (_xrayRestartCount.get(nodeId) || 0) + 1;
+        _xrayRestartCount.set(nodeId, restartCount);
+        const agentWs = require('./agent-ws');
+        const restartCmd = isHy2Node ? 'restart_hysteria' : 'restart_xray';
+        if (autoRestartEnabled && restartCount <= maxRestarts && agentWs.isAgentOnline(nodeId)) {
+          agentWs.sendCommand(nodeId, { type: restartCmd }).catch(() => {});
+          bufferSystemAuditLog('xray_auto_restart', `自动重启 ${serviceName} (${restartCount}/${maxRestarts}): ${node.name}`);
+          notify.ops(`🔄 <b>服务异常 · 自动重启中</b>\n🌐 节点：<b>${escTg(node.name)}</b>\n⚙️ 服务：<code>${escTg(serviceName)}</code>（第 <b>${restartCount}</b> 次尝试）`);
+          // 重置失败计数，等下一轮 Agent 上报确认是否恢复
+          _nodeFailCount.set(nodeId, 0);
+        } else {
+          // 超过最大重启次数、未启用或 Agent 不在线，通知管理员
+          notify.nodeDown(node.name + ' ' + remark + (restartCount > 1 ? `（已自动重启${restartCount - 1}次未恢复）` : ''));
+        }
+      } else {
+        notify.nodeDown(node.name + ' ' + remark);
+      }
+    } else if (newFailCount < FAIL_THRESHOLD) {
+      // 未达阈值，静默，不更新数据库状态
+      logger.info({ nodeId, nodeName: node.name, newFailCount, failThreshold: FAIL_THRESHOLD }, '[Agent] 节点检测失败，未达通知阈值');
+      // 保存 agent 上报时间但不改状态
+      try { db.getDb().prepare('UPDATE nodes SET agent_last_report = ? WHERE id = ?').run(now, nodeId); } catch (err) {
+        logger.debug({ err, nodeId }, '保存 Agent 上报时间失败，已忽略');
+      }
+      // 保存流量 & 检测超标
+      if (trafficRecords && trafficRecords.length > 0) {
+        const saveStartedAt = Date.now();
+        saveTrafficRecords(nodeId, trafficRecords, routeCtx);
+        logSlowHealthStep('saveTrafficRecords', saveStartedAt, { nodeId, records: trafficRecords.length });
+      }
+      const onlineCacheStartedAt = Date.now();
+      updateOnlineCache(nodeId, trafficRecords || [], routeCtx);
+      logSlowHealthStep('updateOnlineCache', onlineCacheStartedAt, { nodeId, records: trafficRecords?.length || 0 });
+      const trafficCheckStartedAt = Date.now();
+      checkTrafficExceed();
+      logSlowHealthStep('checkTrafficExceed', trafficCheckStartedAt, { nodeId });
+      logSlowHealthStep('updateFromAgentReport', reportStartedAt, { nodeId, records: trafficRecords?.length || 0, status });
+      return; // 提前返回，不更新节点为离线
+    }
+    // newFailCount > FAIL_THRESHOLD: 已经通知过了，静默更新状态即可
+  } else {
+    // 恢复在线：清零计数
+    if (prevFailCount >= FAIL_THRESHOLD || !node.is_active) {
+      // 之前判定过掉线 或 数据库中仍为离线（panel重启后计数丢失的情况）
+      logger.info({ nodeId, nodeName: node.name }, '[Agent] 节点恢复在线');
+      bufferSystemAuditLog('node_recovered', `${node.name} 恢复在线`);
+      if (shouldNotifyNodeRecovery(node, reportStartedAt)) {
+        notify.nodeUp(node.name);
+      }
+    }
+    _nodeFailCount.set(nodeId, 0);
+    _xrayRestartCount.delete(nodeId);
+  }
+
+  // 更新节点状态
+  db.updateNode(nodeId, {
+    is_active: status,
+    remark,
+    last_check: toSqlUtc(now),
+  });
+  // 同机双协议节点镜像状态（用于 IPv6 SS 节点展示；按各自服务存活隔离避免遮蔽）
+  mirrorPeerState(peerNodes, status, remark, now, { isHy2Node, xrayAlive, hysteriaAlive });
+
+  // 保存 agent 上报时间
+  try {
+    db.getDb().prepare('UPDATE nodes SET agent_last_report = ? WHERE id = ?').run(now, nodeId);
+  } catch (err) {
+    logger.debug({ err, nodeId }, '更新节点 Agent 上报时间失败，已忽略');
+  }
+
+  // 手动节点：仅累计失败次数并保持标记离线，不自动删除（由管理员手动处理）
+  if (node.is_manual) {
+    const nextFailCount = status === 0 ? ((node.fail_count || 0) + 1) : 0;
+    db.updateNode(nodeId, { fail_count: nextFailCount });
+  }
+
+  // 保存流量记录
+  if (trafficRecords && trafficRecords.length > 0) {
+    const saveStartedAt = Date.now();
+    saveTrafficRecords(nodeId, trafficRecords, routeCtx);
+    logSlowHealthStep('saveTrafficRecords', saveStartedAt, { nodeId, records: trafficRecords.length });
+  }
+  // 更新在线用户缓存（即使无流量记录也要刷新，保证可实时降为 0）
+  const onlineCacheStartedAt = Date.now();
+  updateOnlineCache(nodeId, trafficRecords || [], routeCtx);
+  logSlowHealthStep('updateOnlineCache', onlineCacheStartedAt, { nodeId, records: trafficRecords?.length || 0 });
+
+  // 流量超标检测
+  const trafficCheckStartedAt = Date.now();
+  checkTrafficExceed();
+  logSlowHealthStep('checkTrafficExceed', trafficCheckStartedAt, { nodeId });
+
+  // 资源阈值告警
+  const resourceCheckStartedAt = Date.now();
+  checkResourceThresholds(nodeId, node.name, { diskUsage, memUsage, loadAvg, cpuUsage });
+  logSlowHealthStep('checkResourceThresholds', resourceCheckStartedAt, { nodeId });
+  logSlowHealthStep('updateFromAgentReport', reportStartedAt, { nodeId, records: trafficRecords?.length || 0, status });
+}
+
+// ─── 零流量疑似被墙检测 ───
+const _zeroTrafficNotified = new Set(); // 已通知的 nodeId，避免重复
+
+function startZeroTrafficWatch() {
+  const INTERVAL = 60 * 60 * 1000; // 每小时检查一次
+  setInterval(() => checkZeroTrafficNodes(), INTERVAL).unref();
+  // 启动 10 分钟后首次检查
+  setTimeout(() => checkZeroTrafficNodes(), 10 * 60 * 1000).unref();
+}
+
+function checkZeroTrafficNodes() {
+  const nodes = db.getAllNodes().filter(n => n.is_active);
+  if (!nodes.length) return;
+
+  const today = dateKeyInTimeZone(new Date(), 'Asia/Shanghai');
+  const yesterday = dateKeyDaysAgo(1, 'Asia/Shanghai');
+  const stmt = db.getDb().prepare(
+    'SELECT COALESCE(SUM(uplink + downlink), 0) as total FROM traffic_daily WHERE node_id = ? AND date IN (?, ?)'
+  );
+
+  for (const node of nodes) {
+    const { total } = stmt.get(node.id, today, yesterday);
+    if (total > 0) {
+      _zeroTrafficNotified.delete(node.id);
+      continue;
+    }
+    if (_zeroTrafficNotified.has(node.id)) continue;
+    _zeroTrafficNotified.add(node.id);
+
+    logger.info({ nodeId: node.id, nodeName: node.name }, '节点24小时零流量，疑似被墙');
+    bufferSystemAuditLog('node_zero_traffic', `${node.name}: 24小时零流量，疑似被墙`);
+
+    const peers = getPeerNodes(node, nodes);
+    const awsNode = node.aws_instance_id ? node : peers.find(pn => pn.aws_instance_id);
+    if (awsNode) {
+      // 绑定了 AWS，自动换 IP（不在面板侧改节点状态或写标记）
+      notify.ops(`🧱 <b>疑似被墙（24h 零流量）</b>\n🌐 节点：<b>${escTg(node.name)}</b>\n🛠️ 处理：已触发自动更换 IP`);
+      (async () => {
+        try {
+          const aws = require('./aws');
+          const swap = await aws.swapNodeIp(awsNode, awsNode.aws_instance_id, awsNode.aws_type, awsNode.aws_region, awsNode.aws_account_id, { source: 'auto' });
+          if (swap.success) {
+            bufferSystemAuditLog('auto_swap_ip_ok', `${awsNode.name} 零流量换IP: ${swap.oldIp || '?'} → ${swap.newIp}`);
+            notify.ops(`✅ <b>自动换 IP 成功（零流量）</b>\n🌐 节点：<b>${escTg(awsNode.name)}</b>\n📍 变更：<code>${escTg(swap.oldIp || '?')}</code> → <code>${escTg(swap.newIp)}</code>`);
+          } else if (!swap.skipped) {
+            notify.ops(`❌ <b>自动换 IP 失败（零流量）</b>\n🌐 节点：<b>${escTg(awsNode.name)}</b>\n📝 原因：${escTg(swap.error)}`);
+          }
+        } catch (e) {
+          notify.ops(`❌ <b>自动换 IP 异常（零流量）</b>\n🌐 节点：<b>${escTg(awsNode.name)}</b>\n📝 原因：${escTg(e.message)}`);
+        }
+      })();
+    } else {
+      notify.ops(`🧱 <b>疑似被墙（24h 零流量）</b>\n🌐 节点：<b>${escTg(node.name)}</b>\n💡 建议：未绑定 AWS，请手动排查（面板未做自动改动）`);
+    }
+  }
+}
+
+// ─── 定时巡检：agent_last_report 超时的节点标记为离线 ───
+const STALE_AGENT_THRESHOLD_MS = Math.max(60000, parseInt(process.env.STALE_AGENT_THRESHOLD_MS || '180000', 10) || 180000); // 默认 3 分钟
+
+function startStaleAgentWatch() {
+  const INTERVAL = 60000; // 每分钟检查一次
+  setInterval(() => checkStaleAgents(), INTERVAL).unref();
+  // 启动 90 秒后首次检查（给 Agent 重连的时间）
+  setTimeout(() => checkStaleAgents(), 90000).unref();
+}
+
+function checkStaleAgents() {
+  const agentWs = require('./agent-ws');
+  const now = Date.now();
+  const nodes = db.getAllNodes().filter(n => n.is_active);
+  for (const node of nodes) {
+    // 如果 Agent WebSocket 当前在线，跳过
+    if (agentWs.isAgentOnline(node.id)) continue;
+    // 同机伙伴节点有 Agent 在线也跳过（双协议共享 Agent）
+    const peers = getPeerNodes(node);
+    if (peers.some(p => agentWs.isAgentOnline(p.id))) continue;
+
+    const lastReport = node.agent_last_report ? new Date(node.agent_last_report).getTime() : 0;
+    if (!lastReport || now - lastReport < STALE_AGENT_THRESHOLD_MS) continue;
+
+    // 超时，标记离线
+    const agoMin = Math.round((now - lastReport) / 60000);
+    const remark = '🔴 Agent 失联';
+    db.updateNode(node.id, { is_active: 0, remark, last_check: toSqlUtc() });
+    mirrorPeerState(peers, 0, remark, nowUtcIso());
+    bufferSystemAuditLog('agent_stale', `${node.name}: Agent 上报超时 (${agoMin}分钟)，标记离线`);
+    notify.nodeDown(`${node.name} (Agent 失联 ${agoMin}分钟)`);
+    logger.info({ nodeId: node.id, nodeName: node.name, agoMin }, '[巡检] 节点 Agent 上报超时，标记离线');
+  }
+}
+
+// ─── 活跃节点突然零流量检测（疑似被墙快速发现） ───
+// 如果一个在线节点在过去 N 小时内有流量，但最近 M 小时完全没有流量，标记为疑似被墙
+const SUDDEN_ZERO_CHECK_INTERVAL = 10 * 60 * 1000; // 每 10 分钟检查一次
+const SUDDEN_ZERO_SILENCE_HOURS = parseFloat(process.env.SUDDEN_ZERO_SILENCE_HOURS || '3') || 3;
+const SUDDEN_ZERO_ACTIVE_HOURS = parseFloat(process.env.SUDDEN_ZERO_ACTIVE_HOURS || '12') || 12;
+const _suddenZeroNotified = new Set();
+
+function startSuddenZeroTrafficWatch() {
+  setInterval(() => checkSuddenZeroTraffic(), SUDDEN_ZERO_CHECK_INTERVAL).unref();
+  setTimeout(() => checkSuddenZeroTraffic(), 5 * 60 * 1000).unref();
+}
+
+function checkSuddenZeroTraffic() {
+  try {
+    const now = new Date();
+    const silenceCutoff = new Date(now.getTime() - SUDDEN_ZERO_SILENCE_HOURS * 3600000).toISOString().replace('T', ' ').slice(0, 19);
+    const activeCutoff = new Date(now.getTime() - SUDDEN_ZERO_ACTIVE_HOURS * 3600000).toISOString().replace('T', ' ').slice(0, 19);
+
+    // 按物理机（ssh_host/host）分组，避免同机双协议重复告警
+    const nodes = db.getAllNodes().filter(n => n.is_active);
+    const hostGroups = new Map();
+    for (const n of nodes) {
+      const host = (n.ssh_host || n.host || '').trim();
+      if (!host) continue;
+      if (!hostGroups.has(host)) hostGroups.set(host, []);
+      hostGroups.get(host).push(n);
+    }
+
+    const stmtRecent = db.getDb().prepare(
+      'SELECT COALESCE(SUM(uplink + downlink), 0) as total FROM traffic WHERE node_id = ? AND recorded_at > ?'
+    );
+    const stmtActive = db.getDb().prepare(
+      'SELECT COALESCE(SUM(uplink + downlink), 0) as total FROM traffic WHERE node_id = ? AND recorded_at > ? AND recorded_at <= ?'
+    );
+
+    for (const [host, group] of hostGroups) {
+      if (_suddenZeroNotified.has(host)) continue;
+
+      // 汇总该物理机所有节点的流量
+      let recentTotal = 0, activeTotal = 0;
+      for (const n of group) {
+        recentTotal += stmtRecent.get(n.id, silenceCutoff).total;
+        activeTotal += stmtActive.get(n.id, activeCutoff, silenceCutoff).total;
+      }
+
+      // 最近 N 小时零流量，但之前 M 小时有流量（说明之前是活跃的）
+      if (recentTotal === 0 && activeTotal > 1048576) { // 之前至少 1MB 流量
+        _suddenZeroNotified.add(host);
+        const names = group.map(n => n.name).join(', ');
+        const prevMb = (activeTotal / 1048576).toFixed(1);
+
+        const awsNode = group.find(n => n.aws_instance_id);
+        bufferSystemAuditLog('node_sudden_zero', `${names}: ${SUDDEN_ZERO_SILENCE_HOURS}h 零流量（此前 ${prevMb}MB），疑似被墙${awsNode ? '' : '（未绑定AWS）'}`);
+        notify.ops(
+          `🧱 <b>疑似被墙（流量突然归零）</b>\n🌐 节点：<b>${escTg(names)}</b>\n📍 主机：<code>${escTg(host)}</code>\n📊 静默：<b>${SUDDEN_ZERO_SILENCE_HOURS} 小时</b>（此前 ${prevMb} MB）\n🛠️ 处理：${awsNode ? '已触发自动更换 IP' : '未绑定 AWS，请手动排查（面板未做自动改动）'}`
+        );
+        logger.info({ host, names, silenceHours: SUDDEN_ZERO_SILENCE_HOURS, prevMb, hasAws: !!awsNode }, '[巡检] 活跃节点突然零流量，疑似被墙');
+
+        // 仅绑了 AWS 的自动换 IP；未绑定节点不做任何面板修改与标记
+        if (awsNode) {
+          (async () => {
+            try {
+              const aws = require('./aws');
+              const swap = await aws.swapNodeIp(awsNode, awsNode.aws_instance_id, awsNode.aws_type, awsNode.aws_region, awsNode.aws_account_id, { source: 'auto' });
+              if (swap.success) {
+                bufferSystemAuditLog('auto_swap_ip_ok', `${awsNode.name} 零流量换IP: ${swap.oldIp || '?'} → ${swap.newIp}`);
+                notify.ops(`✅ <b>自动换 IP 成功（零流量）</b>\n🌐 节点：<b>${escTg(awsNode.name)}</b>\n📍 变更：<code>${escTg(swap.oldIp || '?')}</code> → <code>${escTg(swap.newIp)}</code>`);
+                _suddenZeroNotified.delete(host);
+              } else if (!swap.skipped) {
+                notify.ops(`❌ <b>自动换 IP 失败（零流量）</b>\n🌐 节点：<b>${escTg(awsNode.name)}</b>\n📝 原因：${escTg(swap.error)}`);
+              }
+            } catch (e) {
+              notify.ops(`❌ <b>自动换 IP 异常（零流量）</b>\n🌐 节点：<b>${escTg(awsNode.name)}</b>\n📝 原因：${escTg(e.message)}`);
+            }
+          })();
+        }
+      }
+    }
+
+    // 清理已恢复的节点（有新流量了）
+    for (const host of _suddenZeroNotified) {
+      const group = hostGroups.get(host);
+      if (!group) { _suddenZeroNotified.delete(host); continue; }
+      let recent = 0;
+      for (const n of group) recent += stmtRecent.get(n.id, silenceCutoff).total;
+      if (recent > 0) _suddenZeroNotified.delete(host);
+    }
+  } catch (e) {
+    logger.error({ err: e }, '突然零流量检测失败');
+  }
+}
+
+// 节点被删除时清理相关内存状态，防止条目残留
+const _cnProbeFailCount = new Map();
+const _cnProbeHy2WarnCount = new Map();
+const CN_PROBE_FAIL_THRESHOLD = 3;
+const CN_PROBE_NOTIFY_COOLDOWN_MS = 6 * 3600 * 1000; // 未绑定 AWS 时同节点 6 小时内不重复刷屏通知
+const _cnProbeNotifiedAt = new Map(); // nodeId -> timestamp
+const _cnProbeHy2WarnNotifiedAt = new Map(); // nodeId -> timestamp
+// 探针全局熔断与自动换 IP 频率限制，防止探针端波动引发大面积误判换 IP
+const CN_PROBE_CIRCUIT_MIN_TARGETS = Math.max(3, parseInt(process.env.CN_PROBE_CIRCUIT_MIN_TARGETS || '6', 10) || 6);
+const CN_PROBE_CIRCUIT_FAIL_RATIO = Math.min(1, Math.max(0.1, parseFloat(process.env.CN_PROBE_CIRCUIT_FAIL_RATIO || '0.35') || 0.35));
+const CN_PROBE_CIRCUIT_NOTIFY_COOLDOWN_MS = 30 * 60 * 1000;
+const AUTO_SWAP_RATE_WINDOW_MS = Math.max(60000, parseInt(process.env.AUTO_SWAP_RATE_WINDOW_MS || String(10 * 60 * 1000), 10) || 10 * 60 * 1000);
+const AUTO_SWAP_RATE_MAX = Math.max(1, parseInt(process.env.AUTO_SWAP_RATE_MAX || '4', 10) || 4);
+const _cnProbeCircuitNotifiedAt = new Map(); // probeRegion -> timestamp
+const _cnProbeRateLimitNotifiedAt = new Map(); // probeRegion -> timestamp
+const _cnProbeAutoSwapTimestamps = [];
+
+function resetCnProbeState() {
+  _cnProbeFailCount.clear();
+  _cnProbeHy2WarnCount.clear();
+  _cnProbeNotifiedAt.clear();
+  _cnProbeHy2WarnNotifiedAt.clear();
+  _cnProbeCircuitNotifiedAt.clear();
+  _cnProbeRateLimitNotifiedAt.clear();
+  _cnProbeAutoSwapTimestamps.length = 0;
+}
+
+// 处理来自国内探针（如华为云函数）的连通性上报：仅做通知，若绑定 AWS 则自动换 IP，面板端不修改/不标记节点状态
+async function handleCnProbeReport(probeRegion = 'cn', results = []) {
+  if (!Array.isArray(results) || results.length === 0) {
+    return { processed: 0, triggeredSwapIds: [], notifiedIds: [], circuitBroken: false };
+  }
+  const agentWs = require('./agent-ws');
+  const allNodes = db.getAllNodes(false);
+  const nodeById = new Map(allNodes.map(n => [n.id, n]));
+
+  const validItems = [];
+  const reachableNodeIds = new Set();
+  let unreachableValidCount = 0;
+  for (const item of results) {
+    const nodeId = parseInt(item?.id, 10);
+    if (!nodeId) continue;
+    const node = nodeById.get(nodeId);
+    if (!node || node.is_manual || !node.is_active) continue;
+    validItems.push({ item, nodeId, node });
+    if (item.reachable === true) reachableNodeIds.add(nodeId);
+    else if (item.reachable === false) unreachableValidCount++;
+  }
+
+  // 第一层熔断：单轮探针大面积不可达（达到最小样本数且不可达比例超阈值）视为探针端网络波动
+  if (
+    validItems.length >= CN_PROBE_CIRCUIT_MIN_TARGETS &&
+    unreachableValidCount / validItems.length >= CN_PROBE_CIRCUIT_FAIL_RATIO
+  ) {
+    const now = Date.now();
+    logger.warn(
+      { probeRegion, unreachableValidCount, total: validItems.length },
+      '[探针] 本轮不可达比例过高，触发全网探针熔断（跳过自动换IP）'
+    );
+    bufferSystemAuditLog(
+      'cn_probe_circuit_open',
+      `国内探针(${probeRegion})本轮 ${unreachableValidCount}/${validItems.length} 节点不可达，触发熔断未自动换IP`
+    );
+    const lastCircuitNotify = _cnProbeCircuitNotifiedAt.get(probeRegion) || 0;
+    if (now - lastCircuitNotify >= CN_PROBE_CIRCUIT_NOTIFY_COOLDOWN_MS) {
+      _cnProbeCircuitNotifiedAt.set(probeRegion, now);
+      notify.ops(
+        `⚠️ <b>国内探针波动 · 已熔断</b>\n📡 探针区域：<b>${escTg(probeRegion)}</b>\n📊 不可达：<b>${unreachableValidCount}/${validItems.length}</b> 个节点\n🛡️ 保护：疑似探针网络异常，已跳过本轮换 IP 判定`
+      );
+    }
+    return { processed: validItems.length, triggeredSwapIds: [], notifiedIds: [], circuitBroken: true };
+  }
+
+  let processed = 0;
+  const triggeredSwapIds = [];
+  const notifiedIds = [];
+  const swappedAwsKeysInBatch = new Set();
+
+  for (const { item, nodeId, node } of validItems) {
+    processed++;
+
+    if (item.reachable === true) {
+      _cnProbeFailCount.delete(nodeId);
+      _cnProbeHy2WarnCount.delete(nodeId);
+      _cnProbeNotifiedAt.delete(nodeId);
+      _cnProbeHy2WarnNotifiedAt.delete(nodeId);
+      continue;
+    }
+
+    if (item.reachable !== false) continue;
+
+    // 交叉验证：仅当节点（或同机伙伴）Agent 在线时，才判定为「单向被墙」
+    const peers = getPeerNodes(node, allNodes);
+    const agentAlive = agentWs.isAgentOnline(nodeId) || peers.some(p => agentWs.isAgentOnline(p.id));
+    if (!agentAlive) continue;
+
+    // 第二层保护：hy2 不可达但同机伙伴（如 VLESS TCP）本轮探测可达，说明 IP 本身未封，不触发换 IP
+    const hasReachablePeerInBatch = peers.some(p => reachableNodeIds.has(p.id));
+    if (node.protocol === 'hy2' && hasReachablePeerInBatch) {
+      _cnProbeFailCount.delete(nodeId);
+      const warnCount = (_cnProbeHy2WarnCount.get(nodeId) || 0) + 1;
+      _cnProbeHy2WarnCount.set(nodeId, warnCount);
+      if (warnCount >= CN_PROBE_FAIL_THRESHOLD) {
+        _cnProbeHy2WarnCount.set(nodeId, 0);
+        const lastWarn = _cnProbeHy2WarnNotifiedAt.get(nodeId) || 0;
+        if (Date.now() - lastWarn >= CN_PROBE_NOTIFY_COOLDOWN_MS) {
+          _cnProbeHy2WarnNotifiedAt.set(nodeId, Date.now());
+          notifiedIds.push(nodeId);
+          bufferSystemAuditLog(
+            'node_hy2_probe_warn',
+            `${node.name}: 国内探针(${probeRegion})连续${CN_PROBE_FAIL_THRESHOLD}次UDP不可达，但同机节点可达（未触发自动换IP）`
+          );
+          notify.ops(
+            `⚠️ <b>Hy2 UDP 探针不可达</b>\n🌐 节点：<b>${escTg(node.name)}</b>（探针：${escTg(probeRegion)}）\n📌 说明：同机 TCP 节点仍正常，已跳过自动换 IP`
+          );
+        }
+      }
+      continue;
+    }
+
+    const failCount = (_cnProbeFailCount.get(nodeId) || 0) + 1;
+    _cnProbeFailCount.set(nodeId, failCount);
+
+    if (failCount >= CN_PROBE_FAIL_THRESHOLD) {
+      _cnProbeFailCount.set(nodeId, 0);
+      const lastNotified = _cnProbeNotifiedAt.get(nodeId) || 0;
+      if (Date.now() - lastNotified < CN_PROBE_NOTIFY_COOLDOWN_MS) {
+        continue;
+      }
+      _cnProbeNotifiedAt.set(nodeId, Date.now());
+      notifiedIds.push(nodeId);
+
+      const awsNode = node.aws_instance_id ? node : peers.find(p => p.aws_instance_id);
+      bufferSystemAuditLog(
+        'node_blocked_cn_probe',
+        `${node.name}: 国内探针(${probeRegion})连续${CN_PROBE_FAIL_THRESHOLD}次不可达且Agent在线${awsNode ? '' : '（未绑定AWS）'}`
+      );
+
+      if (awsNode) {
+        const awsKey = `${awsNode.aws_account_id || 'default'}:${awsNode.aws_region || 'default'}:${awsNode.aws_instance_id}`;
+        if (swappedAwsKeysInBatch.has(awsKey)) {
+          continue;
+        }
+
+        // 第三层保护：滑动时间窗自动换 IP 次数上限，防止错峰漏报导致雪崩
+        const now = Date.now();
+        while (_cnProbeAutoSwapTimestamps.length > 0 && now - _cnProbeAutoSwapTimestamps[0] >= AUTO_SWAP_RATE_WINDOW_MS) {
+          _cnProbeAutoSwapTimestamps.shift();
+        }
+        if (_cnProbeAutoSwapTimestamps.length >= AUTO_SWAP_RATE_MAX) {
+          logger.warn(
+            { nodeId, nodeName: node.name, probeRegion, count: _cnProbeAutoSwapTimestamps.length },
+            '[探针] 自动换 IP 达到时间窗口上限，已熔断'
+          );
+          bufferSystemAuditLog(
+            'cn_probe_swap_rate_limited',
+            `${node.name}: ${Math.round(AUTO_SWAP_RATE_WINDOW_MS / 60000)}分钟内自动换IP已达上限(${AUTO_SWAP_RATE_MAX}次)，跳过本次自动换IP`
+          );
+          const lastRateNotify = _cnProbeRateLimitNotifiedAt.get(probeRegion) || 0;
+          if (now - lastRateNotify >= CN_PROBE_CIRCUIT_NOTIFY_COOLDOWN_MS) {
+            _cnProbeRateLimitNotifiedAt.set(probeRegion, now);
+            notify.ops(
+              `🛑 <b>自动换 IP 频率熔断</b>\n📡 探针区域：<b>${escTg(probeRegion)}</b>\n📌 说明：${Math.round(AUTO_SWAP_RATE_WINDOW_MS / 60000)} 分钟内已换 IP <b>${AUTO_SWAP_RATE_MAX}</b> 次，已暂停后续自动操作，请人工核查`
+            );
+          }
+          continue;
+        }
+        swappedAwsKeysInBatch.add(awsKey);
+        _cnProbeAutoSwapTimestamps.push(now);
+
+        triggeredSwapIds.push(nodeId);
+        notify.ops(`🧱 <b>国内探针告警 · 疑似单向被墙</b>\n🌐 节点：<b>${escTg(node.name)}</b>（探针：${escTg(probeRegion)}）\n🛠️ 处理：已触发自动更换 IP`);
+        (async () => {
+          try {
+            const aws = require('./aws');
+            const swap = await aws.swapNodeIp(awsNode, awsNode.aws_instance_id, awsNode.aws_type, awsNode.aws_region, awsNode.aws_account_id, { source: 'auto' });
+            if (swap.success) {
+              _cnProbeNotifiedAt.delete(nodeId);
+              bufferSystemAuditLog('auto_swap_ip_ok', `${awsNode.name} 单向被墙换IP成功: ${swap.oldIp || '?'} → ${swap.newIp}`);
+              notify.ops(`✅ <b>自动换 IP 成功（单向被墙）</b>\n🌐 节点：<b>${escTg(awsNode.name)}</b>\n📍 变更：<code>${escTg(swap.oldIp || '?')}</code> → <code>${escTg(swap.newIp)}</code>`);
+            } else if (!swap.skipped) {
+              bufferSystemAuditLog('auto_swap_ip_fail', `${awsNode.name} 单向被墙换IP失败: ${swap.error}`);
+              notify.ops(`❌ <b>自动换 IP 失败（单向被墙）</b>\n🌐 节点：<b>${escTg(awsNode.name)}</b>\n📝 原因：${escTg(swap.error)}`);
+            }
+          } catch (e) {
+            bufferSystemAuditLog('auto_swap_ip_fail', `${awsNode.name} 单向被墙换IP异常: ${e.message}`);
+            notify.ops(`❌ <b>自动换 IP 异常（单向被墙）</b>\n🌐 节点：<b>${escTg(awsNode.name)}</b>\n📝 原因：${escTg(e.message)}`);
+          }
+        })();
+      } else {
+        notify.ops(`🧱 <b>国内探针告警 · 疑似被墙</b>\n🌐 节点：<b>${escTg(node.name)}</b>（探针：${escTg(probeRegion)}）\n💡 建议：未绑定 AWS，请手动排查（面板未做自动改动）`);
+      }
+    }
+  }
+
+  return { processed, triggeredSwapIds, notifiedIds, circuitBroken: false };
+}
+
+function cleanupNodeState(nodeId) {
+  if (!nodeId) return;
+  try {
+    _nodeFailCount.delete(nodeId);
+    _xrayRestartCount.delete(nodeId);
+    _nodeRecoveryNotifyCache.delete(nodeId);
+    _trafficCapNotified.delete(nodeId);
+    _zeroTrafficNotified.delete(nodeId);
+    _suddenZeroNotified.delete(nodeId);
+    _cnProbeFailCount.delete(nodeId);
+    _cnProbeHy2WarnCount.delete(nodeId);
+    _cnProbeNotifiedAt.delete(nodeId);
+    _cnProbeHy2WarnNotifiedAt.delete(nodeId);
+    _nodeFailCount.delete(`ipv6_${nodeId}`);
+    _nodeUserTrafficWindow.delete(nodeId);
+    // 清理资源告警缓存（key 形如 nodeId_disk / nodeId_mem 等）
+    for (const k of _resourceAlertCache.keys()) {
+      if (typeof k === 'string' && k.startsWith(`${nodeId}_`)) {
+        _resourceAlertCache.delete(k);
+        _resourceConsecutiveCount.delete(k);
+      }
+    }
+    // 清理在线缓存中该节点条目并重算总人数
+    if (_onlineCache.full?.nodes) {
+      const idx = _onlineCache.full.nodes.findIndex(n => n.nodeId === nodeId);
+      if (idx >= 0) {
+        _onlineCache.full.nodes.splice(idx, 1);
+        _onlineCache.full.nodeIndex = new Map(_onlineCache.full.nodes.map((n, i) => [n.nodeId, i]));
+      }
+      _onlineCache.full.nodeUsers?.delete(nodeId);
+      _onlineCache.full.nodeUpdatedAt?.delete(nodeId);
+      rebuildOnlineUsersFromNodeMap(_onlineCache.full);
+      _onlineCache.summary = { online: _onlineCache.full.total, nodes: _onlineCache.full.nodes.length };
+    }
+  } catch (err) {
+    logger.debug({ err, nodeId }, '清理节点内存状态失败，已忽略');
+  }
+}
+
+module.exports = {
+  checkPort,
+  getOnlineCache,
+  resolveOnlineSnapshot,
+  updateFromAgentReport,
+  getPeerNodes,
+  mirrorPeerState,
+  startZeroTrafficWatch,
+  startStaleAgentWatch,
+  startSuddenZeroTrafficWatch,
+  cleanupNodeState,
+  handleCnProbeReport,
+  checkResourceThresholds,
+  checkZeroTrafficNodes,
+  checkSuddenZeroTraffic,
+  invalidateAutomationSettingsCache,
+  _test: {
+    updateOnlineCache,
+    trackConcurrentNodeUsage,
+    flushBufferedHealthWrites,
+    ONLINE_USER_WINDOW_MS,
+    ONLINE_CACHE_TTL_MS,
+    ONLINE_USER_MIN_BYTES,
+    USER_MULTI_NODE_WINDOW_MS,
+    USER_MULTI_NODE_MIN_NODES,
+    USER_MULTI_NODE_PER_HOST_MIN_BYTES,
+    USER_MULTI_NODE_TRAFFIC_THRESHOLD_BYTES,
+    USER_MULTI_NODE_ALERT_COOLDOWN_MS,
+    resetCnProbeState,
+    CN_PROBE_CIRCUIT_MIN_TARGETS,
+    AUTO_SWAP_RATE_MAX,
+    resetOnlineCache() {
+      _onlineCache.full = null;
+      _onlineCache.summary = null;
+      _onlineCache.ts = 0;
+      _onlineUserCheckCache.ts = 0;
+      _onlineUserCheckCache.validIds = new Set();
+      _onlineUserCheckCache.usernames = new Map();
+      _onlineUserCheckCache.checkedIds = new Set();
+      _nodeUserTrafficWindow.clear();
+      _userConcurrentUsage.clear();
+      _nodeSnapshotCache.ts = 0;
+      _nodeSnapshotCache.nodes = [];
+      _nodeSnapshotCache.byId.clear();
+      _nodeSnapshotCache.byHost.clear();
+    },
+  },
+};

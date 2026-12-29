@@ -1,0 +1,224 @@
+<%- include('partials/head', { title: '工单支持' }) %>
+
+  <!-- 悬浮胶囊顶栏 -->
+  <div class="vp-topbar">
+    <nav class="vp-topbar-inner">
+      <a href="/" class="vp-brand">
+        <span class="vp-brand-mark" style="background:linear-gradient(145deg,rgba(240,249,255,0.96),rgba(224,242,254,0.72));border:1px solid rgba(2,132,199,0.18);color:#0369a1;display:inline-flex;align-items:center;justify-content:center">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/><path d="M8.5 11.5h7"/><path d="M8.5 14.5h4.5"/></svg>
+        </span>
+        <span class="hidden sm:inline">工单支持</span>
+      </a>
+      <div class="vp-segmented">
+        <a href="/">总览</a>
+        <a href="/monitor">状态</a>
+        <a href="/shop">商品</a>
+        <a href="/settings">设置</a>
+        <a href="/tickets" class="active">工单</a>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <form method="POST" action="/auth/logout" style="display:inline;margin:0"><input type="hidden" name="_csrf" value="<%= csrfToken %>"><button type="submit" class="vp-btn vp-btn-sm">退出</button></form>
+      </div>
+    </nav>
+  </div>
+
+  <main class="vp-shell">
+    <div class="vp-card tk-header-card">
+      <div>
+        <h1 style="margin:0;font-size:19px;font-weight:700;color:#1d1d1f">工单支持中心</h1>
+        <p style="margin:4px 0 0;font-size:12.5px;color:var(--vp-text-faint)">每人同时限 1 个未关闭工单；提交时将自动附带账号状态诊断快照，管理员回复后将通过绑定的 Telegram 通知您。</p>
+      </div>
+      <button type="button" id="btn-new-ticket" class="vp-btn vp-btn-primary shrink-0">+ 新建工单</button>
+    </div>
+
+    <div id="tk-layout" class="tk-grid">
+      <aside class="vp-card tk-list-pane">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <div class="vp-segmented" id="tk-filter-bar">
+            <button type="button" class="tk-filter-btn active" data-filter="all">全部</button>
+            <button type="button" class="tk-filter-btn" data-filter="active">进行中</button>
+            <button type="button" class="tk-filter-btn" data-filter="closed">已关闭</button>
+          </div>
+          <span id="tk-list-count" style="font-size:11.5px;color:var(--vp-text-faint)">0 单</span>
+        </div>
+        <div id="tk-list-body" class="tk-list-scroll">
+          <div class="tk-empty-msg">正在加载工单...</div>
+        </div>
+      </aside>
+
+      <section class="vp-card tk-detail-pane">
+        <div class="tk-mobile-back-wrap">
+          <button type="button" id="btn-mobile-back" class="vp-btn vp-btn-sm">← 返回工单列表</button>
+        </div>
+
+        <div id="tk-empty-pane" class="tk-empty-msg hidden" style="padding:56px 16px;font-size:14px">
+          请选择左侧工单查看对话，或点击「+ 新建工单」。
+        </div>
+
+        <div id="tk-create-pane" class="hidden" style="display:flex;flex-direction:column;gap:14px">
+          <div class="tk-pane-head">
+            <div>
+              <h2 style="margin:0;font-size:16px;font-weight:700;color:#1d1d1f">提交新工单</h2>
+              <p style="margin:3px 0 0;font-size:12px;color:var(--vp-text-faint)">请按分类填写准确信息，便于管理员快速排查</p>
+            </div>
+            <span class="vp-badge vp-badge-warn">同时限 1 单</span>
+          </div>
+
+          <div id="tk-active-blocker" class="hidden tk-blocker-box">
+            <div style="font-weight:600;font-size:13.5px">当前存在未关闭的工单</div>
+            <p id="tk-active-blocker-text" class="tk-blocker-sub"></p>
+            <button type="button" id="btn-jump-active" class="vp-btn vp-btn-sm">前往查看当前工单 →</button>
+          </div>
+
+          <form id="tk-create-form" style="display:flex;flex-direction:column;gap:14px">
+            <div>
+              <label style="display:block;color:var(--vp-text-muted);font-size:12px;margin-bottom:8px">1. 选择问题分类</label>
+              <div id="tk-cat-pills" style="display:flex;flex-wrap:wrap;gap:8px"></div>
+            </div>
+
+            <div class="tk-check-box">
+              <div class="tk-check-title">🔍 提交前常见排查提示</div>
+              <ul id="tk-self-check-tips" class="tk-check-list"></ul>
+              <label class="tk-check-agree">
+                <input type="checkbox" id="tk-self-checked" class="tk-checkbox">
+                <span>我已排查以上常见情况，问题仍未解决</span>
+              </label>
+            </div>
+
+            <div id="tk-node-extra" class="tk-extra-grid hidden">
+              <div>
+                <label for="tk-node-select" class="tk-field-label">涉及节点（选填）</label>
+                <select id="tk-node-select" class="tk-inp"><option value="">不指定 / 全部节点</option></select>
+              </div>
+              <div>
+                <label for="tk-client-select" class="tk-field-label">所用客户端（选填）</label>
+                <select id="tk-client-select" class="tk-inp">
+                  <option value="">请选择客户端</option>
+                  <option value="v2rayN">v2rayN (Windows)</option>
+                  <option value="v2rayNG">v2rayNG (Android)</option>
+                  <option value="FlClash">FlClash</option>
+                  <option value="Clash Verge">Clash Verge</option>
+                  <option value="Shadowrocket">Shadowrocket (小火箭)</option>
+                  <option value="Stash">Stash</option>
+                  <option value="sing-box">sing-box</option>
+                  <option value="Loon">Loon</option>
+                  <option value="Egern">Egern</option>
+                  <option value="其他客户端">其他客户端</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label for="tk-title-input" class="tk-field-label">2. 问题标题（4 ~ 80 字）</label>
+              <input type="text" id="tk-title-input" maxlength="80" placeholder="简明概括遇到的问题，如：FlClash 订阅更新提示为空" class="tk-inp" required>
+            </div>
+
+            <div>
+              <div class="tk-field-head">
+                <label for="tk-content-input" style="color:var(--vp-text-muted);font-size:12px">3. 详细描述与报错文字（10 ~ 1000 字）</label>
+                <span id="tk-content-count" style="font-size:11px;color:var(--vp-text-faint)">0 / 1000</span>
+              </div>
+              <textarea id="tk-content-input" rows="5" maxlength="1000" placeholder="请写明出现时间、具体报错提示或已尝试的操作..." class="tk-inp tk-textarea" required></textarea>
+            </div>
+
+            <div style="display:flex;justify-content:flex-end">
+              <button type="submit" id="btn-submit-ticket" class="vp-btn vp-btn-primary">提交工单</button>
+            </div>
+          </form>
+        </div>
+
+        <div id="tk-detail-pane" class="hidden tk-detail-inner">
+          <div class="tk-pane-head" style="margin-bottom:12px">
+            <div style="min-width:0">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+                <span id="tk-detail-no" class="vp-mono" style="font-size:12px;color:var(--vp-text-faint)"></span>
+                <span id="tk-detail-status" class="tk-pill"></span>
+                <span id="tk-detail-cat" class="tk-pill tk-pill-gray"></span>
+              </div>
+              <h2 id="tk-detail-title" class="tk-detail-title"></h2>
+              <div id="tk-detail-meta" class="tk-detail-meta"></div>
+            </div>
+            <button type="button" id="btn-close-ticket" class="vp-btn vp-btn-sm shrink-0 hidden">标记已解决 / 关闭工单</button>
+          </div>
+
+          <div id="tk-messages-box" class="tk-messages-scroll"></div>
+
+          <div id="tk-closed-banner" class="hidden tk-closed-banner">
+            该工单已关闭，如需继续咨询请点击右上角「+ 新建工单」。
+          </div>
+
+          <form id="tk-reply-form" class="tk-reply-form hidden">
+            <div style="display:flex;align-items:center;justify-content:space-between;font-size:11.5px;color:var(--vp-text-faint)">
+              <span>继续追问 / 补充说明（每次回复冷却 30 秒）</span>
+              <span id="tk-reply-count">0 / 1000</span>
+            </div>
+            <textarea id="tk-reply-input" rows="3" maxlength="1000" placeholder="输入回复内容..." class="tk-inp tk-textarea"></textarea>
+            <div style="display:flex;justify-content:flex-end">
+              <button type="submit" id="btn-send-reply" class="vp-btn vp-btn-primary vp-btn-sm">发送回复</button>
+            </div>
+          </form>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script id="ticket-boot-data" type="application/json"><%- JSON.stringify({ nodes, categories, csrfToken }).replace(/</g, '\\u003c') %></script>
+
+  <style nonce="<%= nonce %>">
+    .tk-header-card{display:flex;flex-direction:column;gap:12px;justify-content:space-between}
+    @media(min-width:640px){.tk-header-card{flex-direction:row;align-items:center}}
+    .tk-grid{display:grid;grid-template-columns:1fr;gap:16px}
+    @media(min-width:1024px){.tk-grid{grid-template-columns:340px minmax(0,1fr);align-items:stretch}}
+    .tk-list-pane{display:flex;flex-direction:column;gap:12px;min-height:440px;max-height:80vh}
+    .tk-detail-pane{display:flex;flex-direction:column;min-height:480px;max-height:80vh;overflow-y:auto}
+    .tk-mobile-back-wrap{display:block;margin-bottom:12px}
+    @media(min-width:1024px){.tk-mobile-back-wrap{display:none}}
+    @media(max-width:1023px){
+      .tk-detail-pane{display:none;max-height:none}
+      #tk-layout.is-detail-open .tk-list-pane{display:none}
+      #tk-layout.is-detail-open .tk-detail-pane{display:flex}
+    }
+    .tk-list-scroll{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding-right:2px}
+    .tk-detail-inner{display:flex;flex-direction:column;flex:1;min-height:0}
+    .tk-blocker-box.hidden,.tk-extra-grid.hidden,.tk-detail-inner.hidden,.tk-closed-banner.hidden,.tk-reply-form.hidden{display:none !important}
+    .tk-messages-scroll{overflow-y:auto;padding-right:4px;min-height:220px;max-height:46vh;flex:1;display:flex;flex-direction:column;gap:12px}
+    .tk-empty-msg{text-align:center;color:var(--vp-text-faint);font-size:12.5px;padding:40px 12px}
+    .tk-pane-head{display:flex;flex-direction:column;justify-content:space-between;gap:8px;border-bottom:1px solid var(--vp-border-subtle);padding-bottom:12px}
+    @media(min-width:640px){.tk-pane-head{flex-direction:row;align-items:flex-start}}
+    .tk-blocker-box{border-radius:16px;padding:16px;background:rgba(180,83,9,0.09);border:1px solid rgba(180,83,9,0.24);color:#92400e;font-size:12.5px;display:flex;flex-direction:column;gap:8px}
+    .tk-blocker-sub{margin:0;opacity:.9;line-height:1.5}
+    .tk-check-box{border-radius:16px;padding:16px;background:rgba(3,105,161,0.07);border:1px solid rgba(3,105,161,0.18);text-align:center;display:flex;flex-direction:column;gap:10px}
+    .tk-check-title{font-size:13px;font-weight:700;color:#0369a1}
+    .tk-check-list{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:6px;font-size:12.5px;line-height:1.6;color:var(--vp-text-2);text-align:center}
+    .tk-check-agree{display:flex;align-items:center;justify-content:center;gap:8px;padding-top:10px;border-top:1px solid rgba(3,105,161,0.15);cursor:pointer;font-size:12.5px;font-weight:600;color:#1d1d1f;user-select:none}
+    .tk-checkbox{width:16px;height:16px;accent-color:#1d1d1f;cursor:pointer}
+    .tk-extra-grid{display:grid;grid-template-columns:1fr;gap:12px}
+    @media(min-width:640px){.tk-extra-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+    .tk-field-label{display:block;color:var(--vp-text-muted);font-size:12px;margin-bottom:6px;font-weight:500}
+    .tk-field-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
+    .tk-detail-title{color:#1d1d1f;font-weight:700;font-size:17px;margin:6px 0 0;word-break:break-word}
+    .tk-detail-meta{font-size:11.5px;color:var(--vp-text-faint);margin-top:4px;display:flex;flex-wrap:wrap;gap:12px}
+    .tk-closed-banner{margin-top:12px;border-radius:14px;padding:12px;background:var(--vp-glass-soft);border:1px solid var(--vp-border-subtle);font-size:12.5px;color:var(--vp-text-muted);text-align:center}
+    .tk-reply-form{margin-top:12px;padding-top:12px;border-top:1px solid var(--vp-border-subtle);display:flex;flex-direction:column;gap:8px}
+    .tk-item{background:rgba(255,255,255,0.46);border:1px solid var(--vp-border-subtle);border-radius:15px;padding:12px 13px;cursor:pointer;transition:all .15s;text-align:left;width:100%;color:#1d1d1f}
+    .tk-item:hover{background:rgba(255,255,255,0.78)}
+    .tk-item.active{border-color:rgba(29,29,31,0.22);background:rgba(255,255,255,0.9);box-shadow:0 6px 16px rgba(15,23,42,0.06)}
+    .tk-cat-pill{background:rgba(255,255,255,0.58);color:var(--vp-text-2);border:1px solid var(--vp-border-subtle);border-radius:999px;padding:6px 13px;font-size:12px;cursor:pointer;transition:all .15s}
+    .tk-cat-pill.active{background:#1d1d1f;color:#fff;border-color:#1d1d1f;font-weight:600}
+    .tk-pill{display:inline-flex;align-items:center;border-radius:999px;padding:2px 9px;font-size:11px;font-weight:600}
+    .tk-pill-amber{background:rgba(180,83,9,0.12);color:#b45309}
+    .tk-pill-green{background:rgba(21,128,61,0.12);color:#15803d}
+    .tk-pill-gray{background:rgba(29,29,31,0.07);color:var(--vp-text-muted)}
+    .tk-inp{width:100%;min-width:0;background:rgba(255,255,255,0.68);color:#1d1d1f;padding:10px 13px;border-radius:13px;border:1px solid var(--vp-border-subtle);font-size:13px;outline:none}
+    .tk-inp:focus{background:#fff;border-color:#1d1d1f;box-shadow:0 0 0 3px rgba(29,29,31,0.08)}
+    .tk-textarea{resize:vertical;line-height:1.55}
+    .tk-msg-row{display:flex;flex-direction:column;max-width:86%}
+    .tk-msg-row.is-user{align-self:flex-end;align-items:flex-end;margin-left:auto}
+    .tk-msg-row.is-admin{align-self:flex-start;align-items:flex-start}
+    .tk-msg-bubble{border-radius:16px;padding:10px 14px;font-size:13px;line-height:1.6;white-space:pre-wrap;word-break:break-word}
+    .tk-msg-row.is-user .tk-msg-bubble{background:#1d1d1f;color:#fff}
+    .tk-msg-row.is-admin .tk-msg-bubble{background:rgba(255,255,255,0.84);border:1px solid var(--vp-border-subtle);color:#1d1d1f}
+  </style>
+  <script src="/js/tickets.js?v=20261213-tk2"></script>
+
+<%- include('partials/foot') %>

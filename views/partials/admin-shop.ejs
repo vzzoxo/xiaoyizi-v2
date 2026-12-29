@@ -1,0 +1,266 @@
+<div class="tab-panel" data-tab="shop" aria-hidden="true">
+  <div class="vp-card" style="margin-bottom:14px">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px">
+      <div>
+        <h2 style="margin:0;font-size:16px;font-weight:700;color:#1d1d1f">🛍️ 商品与订单管理</h2>
+        <p style="margin:3px 0 0;font-size:12px;color:var(--vp-text-faint)">管理流量兑换商品（农场种子、邀请码、卡密池 CDK、人工发货虚拟商品）</p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" id="btn-shop-new-item" class="vp-btn vp-btn-primary vp-btn-sm">+ 新增商品</button>
+        <button type="button" id="btn-shop-refresh" class="vp-btn vp-btn-sm">刷新</button>
+      </div>
+    </div>
+
+    <div class="vp-bento-grid" style="margin-bottom:14px">
+      <div class="vp-sub-surface vp-col-3" style="padding:12px 14px">
+        <div style="font-size:11px;color:var(--vp-text-faint)">上架商品数</div>
+        <div style="display:flex;align-items:baseline;gap:8px;margin-top:4px">
+          <div id="ashop-stat-items" class="vp-mono" style="font-size:22px;font-weight:700;color:#1d1d1f">0</div>
+          <span id="ashop-stat-disabled" style="font-size:11px;color:var(--vp-text-faint)"></span>
+        </div>
+      </div>
+      <div class="vp-sub-surface vp-col-3" style="padding:12px 14px">
+        <div style="font-size:11px;color:var(--vp-text-faint)">今日订单数</div>
+        <div id="ashop-stat-today" class="vp-mono" style="font-size:22px;font-weight:700;margin-top:4px;color:#1d1d1f">0</div>
+      </div>
+      <div class="vp-sub-surface vp-col-3" style="padding:12px 14px">
+        <div style="font-size:11px;color:var(--vp-text-faint)">今日回收流量</div>
+        <div id="ashop-stat-spent" class="vp-mono" style="font-size:22px;font-weight:700;margin-top:4px;color:#15803d">0 GB</div>
+      </div>
+      <div class="vp-sub-surface vp-col-3" style="padding:12px 14px">
+        <div style="font-size:11px;color:var(--vp-text-faint)">待人工发货</div>
+        <div id="ashop-stat-pending" class="vp-mono" style="font-size:22px;font-weight:700;margin-top:4px;color:#b45309">0</div>
+      </div>
+    </div>
+
+    <div class="overflow-x-auto">
+      <table class="w-full text-left" style="font-size:12.5px;border-collapse:collapse">
+        <thead>
+          <tr style="border-bottom:1px solid var(--vp-border-subtle);color:var(--vp-text-faint)">
+            <th class="py-2 pr-3 whitespace-nowrap">商品</th>
+            <th class="py-2 pr-3 whitespace-nowrap">类型</th>
+            <th class="py-2 pr-3 whitespace-nowrap">单价 (GB)</th>
+            <th class="py-2 pr-3 whitespace-nowrap">库存 / 已售</th>
+            <th class="py-2 pr-3 whitespace-nowrap">限购 / 排序</th>
+            <th class="py-2 pr-3 whitespace-nowrap">状态</th>
+            <th class="py-2 text-right whitespace-nowrap">操作</th>
+          </tr>
+        </thead>
+        <tbody id="ashop-items-tbody">
+          <tr><td colspan="7" class="py-6 text-center" style="color:var(--vp-text-faint)">点击「商品」标签后自动加载...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="vp-card">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px">
+      <h3 style="margin:0;font-size:15px;font-weight:700;color:#1d1d1f">🧾 兑换订单列表</h3>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <input id="ashop-order-search" type="search" placeholder="搜索订单号 / 用户 / 商品..." class="px-3 py-1.5 rounded-xl border text-xs w-48 max-w-full" style="background:rgba(255,255,255,0.75);border-color:rgba(29,29,31,0.12);color:#1d1d1f">
+        <select id="ashop-order-filter" class="px-3 py-1.5 rounded-xl border text-xs" style="background:rgba(255,255,255,0.75);border-color:rgba(29,29,31,0.12);color:#1d1d1f">
+          <option value="">全部状态</option>
+          <option value="pending">待发货</option>
+          <option value="delivered">已发货</option>
+        </select>
+      </div>
+    </div>
+    <div class="overflow-x-auto">
+      <table class="w-full text-left" style="font-size:12.5px;border-collapse:collapse">
+        <thead>
+          <tr style="border-bottom:1px solid var(--vp-border-subtle);color:var(--vp-text-faint)">
+            <th class="py-2 pr-3 whitespace-nowrap">订单号</th>
+            <th class="py-2 pr-3 whitespace-nowrap">用户</th>
+            <th class="py-2 pr-3 whitespace-nowrap">商品 × 数量</th>
+            <th class="py-2 pr-3 whitespace-nowrap">消耗流量</th>
+            <th class="py-2 pr-3 whitespace-nowrap">状态</th>
+            <th class="py-2 pr-3 whitespace-nowrap">时间</th>
+            <th class="py-2 text-right whitespace-nowrap">操作</th>
+          </tr>
+        </thead>
+        <tbody id="ashop-orders-tbody">
+          <tr><td colspan="7" class="py-6 text-center" style="color:var(--vp-text-faint)">暂无订单</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div id="ashop-orders-pager" style="display:flex;align-items:center;justify-content:center;gap:10px;margin-top:12px"></div>
+  </div>
+</div>
+
+<!-- 新增 / 编辑商品弹窗 -->
+<div id="ashop-item-modal" class="ashop-modal-backdrop hidden">
+  <div class="vp-modal-card ashop-modal-panel">
+    <div class="ashop-modal-head">
+      <div>
+        <h3 id="ashop-item-modal-title" class="ashop-modal-title">新增商品</h3>
+        <p class="ashop-modal-sub">配置基础信息、定价库存与限购规则</p>
+      </div>
+      <button type="button" id="ashop-item-close" class="ashop-modal-close" aria-label="关闭">✕</button>
+    </div>
+
+    <div class="ashop-modal-body">
+      <div class="ashop-field-group">
+        <div class="ashop-field-section-label">基础信息</div>
+        <div>
+          <label class="ashop-field-label" for="ashop-f-name">商品名称</label>
+          <input id="ashop-f-name" type="text" maxlength="64" placeholder="如：CF 绑卡账号 / 8GB 云盘" class="ashop-input">
+        </div>
+        <div class="ashop-row-type-icon">
+          <div>
+            <label class="ashop-field-label" for="ashop-f-type">商品类型</label>
+            <select id="ashop-f-type" class="ashop-input">
+              <option value="invite_code">邀请码 (invite_code)</option>
+              <option value="cdk">卡密自动发货 (cdk)</option>
+              <option value="manual">人工发货 (manual)</option>
+              <option value="farm_seed" hidden>农场种子 (farm_seed)</option>
+            </select>
+          </div>
+          <div>
+            <label class="ashop-field-label" for="ashop-f-icon">图标</label>
+            <input id="ashop-f-icon" type="text" maxlength="8" value="🎟️" placeholder="🎁" class="ashop-input ashop-input-icon">
+          </div>
+        </div>
+      </div>
+
+      <div class="ashop-field-group">
+        <div class="ashop-field-section-label">定价与库存</div>
+        <div id="ashop-f-price-row" class="ashop-row-3">
+          <div>
+            <label class="ashop-field-label" for="ashop-f-price">单价 (GB)</label>
+            <input id="ashop-f-price" type="number" step="0.01" min="0" value="100" class="ashop-input vp-mono">
+          </div>
+          <div id="ashop-f-stock-wrap">
+            <label class="ashop-field-label" for="ashop-f-stock">库存 (-1无限)</label>
+            <input id="ashop-f-stock" type="number" min="-1" step="1" value="-1" class="ashop-input vp-mono">
+          </div>
+          <div>
+            <label class="ashop-field-label" for="ashop-f-sort">排序 (小靠前)</label>
+            <input id="ashop-f-sort" type="number" step="1" value="100" class="ashop-input vp-mono">
+          </div>
+        </div>
+        <div class="ashop-row-3">
+          <div>
+            <label class="ashop-field-label" for="ashop-f-daily">每日限购 (0不限)</label>
+            <input id="ashop-f-daily" type="number" min="0" step="1" value="1" class="ashop-input vp-mono">
+          </div>
+          <div>
+            <label class="ashop-field-label" for="ashop-f-total">累计限购 (0不限)</label>
+            <input id="ashop-f-total" type="number" min="0" step="1" value="0" class="ashop-input vp-mono">
+          </div>
+          <div>
+            <label class="ashop-field-label" for="ashop-f-maxqty">单次上限 (1-99)</label>
+            <input id="ashop-f-maxqty" type="number" min="1" max="99" step="1" value="1" class="ashop-input vp-mono">
+          </div>
+        </div>
+      </div>
+
+      <div id="ashop-f-invite-extra" class="ashop-field-group" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
+        <div id="ashop-f-init-count-wrap">
+          <label class="ashop-field-label" for="ashop-f-init-count">初始生成邀请码</label>
+          <input id="ashop-f-init-count" type="number" min="0" max="1000" step="1" value="100" placeholder="如 100" class="ashop-input vp-mono">
+        </div>
+        <div>
+          <label class="ashop-field-label" for="ashop-f-ttl-days">有效期 (天, 0永久)</label>
+          <input id="ashop-f-ttl-days" type="number" min="0" max="3650" step="1" value="30" class="ashop-input vp-mono">
+        </div>
+      </div>
+
+      <div>
+        <label class="ashop-field-label" for="ashop-f-desc">商品描述</label>
+        <textarea id="ashop-f-desc" rows="2" maxlength="300" placeholder="简短说明兑换规则或发货方式" class="ashop-input" style="resize:vertical"></textarea>
+      </div>
+    </div>
+
+    <div class="ashop-modal-foot">
+      <button type="button" id="ashop-item-cancel" class="vp-btn vp-btn-sm">取消</button>
+      <button type="button" id="ashop-item-save" class="vp-btn vp-btn-primary vp-btn-sm">创建商品</button>
+    </div>
+  </div>
+</div>
+
+<!-- 批量导入卡密弹窗 -->
+<div id="ashop-cdk-modal" class="ashop-modal-backdrop hidden">
+  <div class="vp-modal-card ashop-modal-panel ashop-modal-sm">
+    <div class="ashop-modal-head">
+      <div>
+        <h3 id="ashop-cdk-title" class="ashop-modal-title">导入卡密</h3>
+        <p class="ashop-modal-sub">每行一条，支持含空格/逗号/冒号，自动跳过重复</p>
+      </div>
+      <button type="button" id="ashop-cdk-close" class="ashop-modal-close" aria-label="关闭">✕</button>
+    </div>
+    <div class="ashop-modal-body">
+      <textarea id="ashop-cdk-input" rows="8" placeholder="每行粘贴一条卡密&#10;CODE-0001&#10;user@example.com pass123" class="ashop-input vp-mono" style="font-size:12px;resize:vertical"></textarea>
+    </div>
+    <div class="ashop-modal-foot ashop-foot-between">
+      <span id="ashop-cdk-count" style="font-size:11.5px;color:var(--vp-text-faint)">当前 0 条</span>
+      <div style="display:flex;gap:8px">
+        <button type="button" id="ashop-cdk-cancel" class="vp-btn vp-btn-sm">取消</button>
+        <button type="button" id="ashop-cdk-save" class="vp-btn vp-btn-primary vp-btn-sm">确认导入</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 人工发货弹窗 -->
+<div id="ashop-fulfill-modal" class="ashop-modal-backdrop hidden">
+  <div class="vp-modal-card ashop-modal-panel ashop-modal-sm">
+    <div class="ashop-modal-head">
+      <div>
+        <h3 id="ashop-fulfill-title" class="ashop-modal-title">订单发货</h3>
+        <p id="ashop-fulfill-meta" class="ashop-modal-sub"></p>
+      </div>
+      <button type="button" id="ashop-fulfill-close" class="ashop-modal-close" aria-label="关闭">✕</button>
+    </div>
+    <div class="ashop-modal-body">
+      <div>
+        <label class="ashop-field-label" for="ashop-fulfill-content">发货内容（用户可见）</label>
+        <textarea id="ashop-fulfill-content" rows="4" placeholder="如账号信息、下载链接或提取码" class="ashop-input vp-mono" style="font-size:12px;resize:vertical"></textarea>
+      </div>
+      <div>
+        <label class="ashop-field-label" for="ashop-fulfill-note">备注（可选，用户可见）</label>
+        <input id="ashop-fulfill-note" type="text" maxlength="300" placeholder="如：已开通，如有问题请提交工单" class="ashop-input">
+      </div>
+    </div>
+    <div class="ashop-modal-foot">
+      <button type="button" id="ashop-fulfill-cancel" class="vp-btn vp-btn-sm">取消</button>
+      <button type="button" id="ashop-fulfill-save" class="vp-btn vp-btn-primary vp-btn-sm">确认发货</button>
+    </div>
+  </div>
+</div>
+
+<!-- 订单详情弹窗 -->
+<div id="ashop-order-detail-modal" class="ashop-modal-backdrop hidden">
+  <div class="vp-modal-card ashop-modal-panel ashop-modal-sm">
+    <div class="ashop-modal-head">
+      <h3 class="ashop-modal-title">订单详情</h3>
+      <button type="button" id="ashop-detail-close" class="ashop-modal-close" aria-label="关闭">✕</button>
+    </div>
+    <div id="ashop-detail-body" class="ashop-modal-body" style="line-height:1.65;color:var(--vp-text-2)"></div>
+    <div class="ashop-modal-foot">
+      <button type="button" id="ashop-detail-ok" class="vp-btn vp-btn-primary vp-btn-sm">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 卡密 / 邀请码库存池弹窗 -->
+<div id="ashop-pool-modal" class="ashop-modal-backdrop hidden">
+  <div class="vp-modal-card ashop-modal-panel ashop-modal-wide">
+    <div class="ashop-modal-head">
+      <div>
+        <h3 id="ashop-pool-title" class="ashop-modal-title">库存明细</h3>
+        <p id="ashop-pool-meta" class="ashop-modal-sub"></p>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+        <select id="ashop-pool-filter" class="ashop-input" style="width:auto;padding:5px 8px;font-size:12px">
+          <option value="available">未售出</option>
+          <option value="claimed">已售出</option>
+          <option value="all">全部</option>
+        </select>
+        <button type="button" id="ashop-pool-copy-all" class="vp-btn vp-btn-sm">复制本页</button>
+        <button type="button" id="ashop-pool-close" class="ashop-modal-close" aria-label="关闭">✕</button>
+      </div>
+    </div>
+    <div id="ashop-pool-list" class="ashop-modal-body" style="min-height:140px;max-height:54vh;gap:6px"></div>
+    <div id="ashop-pool-pager" class="ashop-modal-foot" style="justify-content:center"></div>
+  </div>
+</div>

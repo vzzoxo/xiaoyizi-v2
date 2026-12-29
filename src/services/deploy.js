@@ -1,0 +1,1802 @@
+const { NodeSSH } = require('node-ssh');
+const { v4: uuidv4 } = require('uuid');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const dns = require('dns').promises;
+const { randomPort } = require('../utils/vless');
+const { BEAUTIFUL_NAMES } = require('../utils/names');
+const { getRegionEmoji, getCityCN, getCountryCN } = require('../utils/regions');
+const { isPrivateOrLoopback } = require('../utils/clientIp');
+const { notify } = require('./notify');
+const logger = require('./logger');
+const { selectSniForNode, pickLeastUsedSni, resolveRegionCode } = require('../utils/sniPool');
+
+function getRegionEmojiFromGeo(city, country) {
+  return getRegionEmoji(`${city || ''} ${country || ''}`);
+}
+
+// AWS 区域代码 → 城市/国家
+const AWS_REGION_TO_GEO = {
+  'us-east-1':      { city: 'Ashburn',       country: 'United States' },
+  'us-east-2':      { city: 'Columbus',      country: 'United States' },
+  'us-west-1':      { city: 'San Jose',      country: 'United States' },
+  'us-west-2':      { city: 'Portland',      country: 'United States' },
+  'ca-central-1':   { city: 'Toronto',       country: 'Canada' },
+  'ca-west-1':      { city: 'Calgary',       country: 'Canada' },
+  'mx-central-1':   { city: 'Mexico City',   country: 'Mexico' },
+  'sa-east-1':      { city: 'São Paulo',     country: 'Brazil' },
+  'eu-west-1':      { city: 'Dublin',        country: 'Ireland' },
+  'eu-west-2':      { city: 'London',        country: 'United Kingdom' },
+  'eu-west-3':      { city: 'Paris',         country: 'France' },
+  'eu-central-1':   { city: 'Frankfurt',     country: 'Germany' },
+  'eu-central-2':   { city: 'Zurich',        country: 'Switzerland' },
+  'eu-north-1':     { city: 'Stockholm',     country: 'Sweden' },
+  'eu-south-1':     { city: 'Milan',         country: 'Italy' },
+  'eu-south-2':     { city: 'Spain',         country: 'Spain' },
+  'ap-east-1':      { city: 'Hong Kong',     country: 'Hong Kong' },
+  'ap-east-2':      { city: 'Taipei',        country: 'Taiwan' },
+  'ap-northeast-1': { city: 'Tokyo',         country: 'Japan' },
+  'ap-northeast-2': { city: 'Seoul',         country: 'Korea' },
+  'ap-northeast-3': { city: 'Osaka',         country: 'Japan' },
+  'ap-southeast-1': { city: 'Singapore',     country: 'Singapore' },
+  'ap-southeast-2': { city: 'Sydney',        country: 'Australia' },
+  'ap-southeast-3': { city: 'Jakarta',       country: 'Indonesia' },
+  'ap-southeast-4': { city: 'Melbourne',     country: 'Australia' },
+  'ap-southeast-5': { city: 'Kuala Lumpur',  country: 'Malaysia' },
+  'ap-southeast-7': { city: 'Bangkok',       country: 'Thailand' },
+  'ap-south-1':     { city: 'Mumbai',        country: 'India' },
+  'ap-south-2':     { city: 'Hyderabad',     country: 'India' },
+  'me-south-1':     { city: 'Bahrain',       country: 'Bahrain' },
+  'me-central-1':   { city: 'Dubai',         country: 'United Arab Emirates' },
+  'il-central-1':   { city: 'Tel Aviv',      country: 'Israel' },
+  'af-south-1':     { city: 'Cape Town',     country: 'South Africa' },
+};
+
+// 通过 AWS EC2 反向 DNS 推断区域，例如：
+// ec2-43-216-223-117.ap-southeast-5.compute.amazonaws.com → ap-southeast-5
+async function detectRegionByAwsPtr(ip) {
+  try {
+    const hostnames = await Promise.race([
+      dns.reverse(ip),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('PTR timeout')), 3000)),
+    ]);
+    for (const h of hostnames) {
+      const m = h.match(/\.([a-z]{2}-[a-z]+-\d)\.compute\.amazonaws\.com$/);
+      if (m && AWS_REGION_TO_GEO[m[1]]) {
+        const geo = AWS_REGION_TO_GEO[m[1]];
+        return {
+          city: geo.city, region: geo.city, country: geo.country,
+          cityCN: getCityCN(geo.city),
+          countryCN: getCountryCN(geo.country, geo.city),
+          emoji: getRegionEmojiFromGeo(geo.city, geo.country),
+        };
+      }
+    }
+  } catch (_) { /* 没有 PTR 或不是 AWS */ }
+  return null;
+}
+
+async function detectRegion(ip) {
+  // 防 SSRF：拒绝内网/回环/链路本地 IP（包括云元数据服务 169.254.169.254）
+  // 这些地址不应该出现在 detectRegion 的合法输入中（公网节点 IP），
+  // 防止恶意输入诱导服务端探测内网或元数据服务。
+  if (!ip || typeof ip !== 'string') {
+    return { city: 'Unknown', region: '', country: '', cityCN: '未知', emoji: '🌐' };
+  }
+  try {
+    if (isPrivateOrLoopback(ip)) {
+      logger.warn({ ip }, '地区检测拒绝：私有/内网/链路本地 IP');
+      return { city: 'Unknown', region: '', country: '', cityCN: '未知', emoji: '🌐' };
+    }
+  } catch (_) { /* 解析失败也视为非法 */ }
+
+  // 优先：AWS PTR 识别（无外网依赖、最准、最快）
+  const awsGeo = await detectRegionByAwsPtr(ip);
+  if (awsGeo) return awsGeo;
+
+  // 回退：ip-api.com（免费版，加超时避免拖慢部署）
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    try {
+      const res = await fetch(`http://ip-api.com/json/${ip}?fields=status,country,regionName,city&lang=en`, { signal: ctrl.signal });
+      const data = await res.json();
+      if (data.status === 'success') {
+        return {
+          city: data.city, region: data.regionName, country: data.country,
+          cityCN: getCityCN(data.city),
+          countryCN: getCountryCN(data.country, data.city),
+          emoji: getRegionEmojiFromGeo(data.city, data.country)
+        };
+      }
+    } finally { clearTimeout(timer); }
+  } catch (e) {
+    logger.warn({ err: e.message, ip }, '地区检测 ip-api 失败，尝试 ipinfo');
+  }
+
+  // 二次回退：ipinfo.io（HTTPS，独立 IP，规避 ip-api 的 IP 被屏蔽问题）
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    try {
+      const res = await fetch(`https://ipinfo.io/${ip}/json`, { signal: ctrl.signal });
+      const data = await res.json();
+      if (data && data.city) {
+        return {
+          city: data.city, region: data.region || '', country: data.country || '',
+          cityCN: getCityCN(data.city),
+          countryCN: getCountryCN(data.country, data.city),
+          emoji: getRegionEmojiFromGeo(data.city, data.country),
+        };
+      }
+    } finally { clearTimeout(timer); }
+  } catch (e) {
+    logger.warn({ err: e.message, ip }, '地区检测 ipinfo 失败');
+  }
+
+  return { city: 'Unknown', region: '', country: '', cityCN: '未知', emoji: '🌐' };
+}
+
+function generateNodeName(geo, existingNodes, hasSocks5 = false) {
+  const country = geo.countryCN || getCountryCN(geo.country, geo.city || geo.cityCN);
+  const prefix = `${geo.emoji} ${country}`;
+  const existingNameSet = new Set(existingNodes.map(n => String(n?.name || '').trim()).filter(Boolean));
+  const available = BEAUTIFUL_NAMES.filter(word => !existingNameSet.has(`${prefix}-${word}`));
+  if (available.length > 0) {
+    const name = available[Math.floor(Math.random() * available.length)];
+    return `${prefix}-${name}`;
+  }
+
+  const fallbackBase = `${prefix}-${BEAUTIFUL_NAMES[Math.floor(Math.random() * BEAUTIFUL_NAMES.length)]}`;
+  let seq = 2;
+  while (existingNameSet.has(`${fallbackBase} (${seq})`)) seq += 1;
+  return `${fallbackBase} (${seq})`;
+}
+
+function isUniqueNodeNameError(err) {
+  return String(err?.message || '').includes('UNIQUE constraint failed: nodes.name');
+}
+
+function insertNodeWithGeneratedName(db, buildNodeData, geo, hasSocks5 = false) {
+  let lastErr;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const name = generateNodeName(geo, db.getAllNodes(), hasSocks5);
+    try {
+      const result = db.addNode(buildNodeData(name));
+      return { name, result };
+    } catch (err) {
+      if (!isUniqueNodeNameError(err)) throw err;
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('节点名称生成失败');
+}
+
+function insertDualNodesWithGeneratedName(db, buildVlessData, buildSsData, geo, hasSocks5 = false) {
+  let lastErr;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const vlessName = generateNodeName(geo, db.getAllNodes(), hasSocks5);
+    const ssName = `${vlessName}⁶`;
+    try {
+      const trx = db.getDb().transaction(() => {
+        const vlessResult = db.addNode(buildVlessData(vlessName));
+        const ssResult = db.addNode(buildSsData(ssName));
+        return { vlessResult, ssResult };
+      });
+      return { vlessName, ssName, ...trx() };
+    } catch (err) {
+      if (!isUniqueNodeNameError(err)) throw err;
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('双协议节点名称生成失败');
+}
+
+// 统一生成 xray client email（仅用于识别/统计，避免暴露真实信息）
+function getNodeProtoKey(node) {
+  if (!node) return 'vless';
+  if (node.protocol === 'hy2') return 'hy2';
+  if (node.protocol === 'ss') return 'ss';
+  if (node.protocol === 'vless' && node.network === 'ws') return 'ws';
+  return 'vless';
+}
+
+function makeEmail(userId, protocol = '') {
+  const safe = String(userId ?? '0').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || '0';
+  // 协议后缀用于 Agent 统计按协议拆分：
+  // vless -> u-<id>-v@p, ws -> u-<id>-w@p, ss -> u-<id>-s@p, hy2 -> u-<id>-h@p
+  const suffixMap = { vless: '-v', ws: '-w', ss: '-s', hy2: '-h' };
+  const suffix = suffixMap[protocol] || '';
+  return `u-${safe}${suffix}@p`;
+}
+
+function formatInstallError(installResult) {
+  const code = installResult?.code;
+  const stdout = String(installResult?.stdout || '');
+  const stderr = String(installResult?.stderr || '');
+  const merged = `${stderr}\n${stdout}`.trim().replace(/\s+/g, ' ');
+  const detail = merged ? merged.slice(-400) : 'no output';
+  return `xray 安装失败(code=${code ?? 'unknown'}): ${detail}`;
+}
+
+function assertInstallOk(installResult) {
+  const stdout = String(installResult?.stdout || '');
+  if (installResult?.code !== 0 || !stdout.includes('INSTALL_OK')) {
+    throw new Error(formatInstallError(installResult));
+  }
+}
+
+function buildOutboundsBySocks(socks5Host, socks5Port, socks5User, socks5Pass) {
+  if (socks5Host) {
+    // Xray 26.12.22+ 已移除旧版 settings.servers 数组写法，统一使用扁平 settings（address/port/user/pass）
+    const socks5Settings = { address: socks5Host, port: parseInt(socks5Port, 10) || 1080 };
+    if (socks5User) {
+      socks5Settings.user = socks5User;
+      socks5Settings.pass = socks5Pass || '';
+    }
+    return [
+      { protocol: 'socks', tag: 'socks5-out', settings: socks5Settings },
+      { protocol: 'freedom', tag: 'direct' }
+    ];
+  }
+  return [
+    { protocol: 'freedom', tag: 'direct' },
+    { protocol: 'blackhole', tag: 'block' }
+  ];
+}
+
+// ========== 生成 xray 多用户配置 ==========
+
+// 生成完整 xray 配置（多用户 + stats + API + Reality）
+function buildXrayConfig(port, clients, outbounds, realityOpts) {
+  const streamSettings = { network: 'tcp', security: realityOpts ? 'reality' : 'none' };
+  if (realityOpts) {
+    // Reality 模式下 clients 需要 flow
+    clients = clients.map(c => ({ ...c, flow: 'xtls-rprx-vision' }));
+    streamSettings.realitySettings = {
+      show: false,
+      dest: `${realityOpts.sni}:443`,
+      xver: 0,
+      serverNames: [realityOpts.sni],
+      privateKey: realityOpts.privateKey,
+      shortIds: [realityOpts.shortId]
+    };
+  }
+  return {
+    log: { loglevel: 'warning' },
+    stats: {},
+    api: { tag: 'api', services: ['StatsService'] },
+    policy: {
+      levels: { '0': { statsUserUplink: true, statsUserDownlink: true } },
+      system: { statsInboundUplink: true, statsInboundDownlink: true, statsOutboundUplink: true, statsOutboundDownlink: true }
+    },
+    inbounds: [
+      {
+        port,
+        listen: '0.0.0.0',
+        protocol: 'vless',
+        tag: 'vless-in',
+        settings: { clients, decryption: 'none' },
+        streamSettings,
+        sniffing: { enabled: true, destOverride: ['http', 'tls', 'quic'] }
+      },
+      {
+        listen: '127.0.0.1', port: 10085,
+        protocol: 'dokodemo-door', tag: 'api-in',
+        settings: { address: '127.0.0.1' }
+      }
+    ],
+    outbounds,
+    routing: {
+      rules: [
+        { type: 'field', inboundTag: ['api-in'], outboundTag: 'api' },
+        ...(outbounds[0]?.tag === 'socks5-out'
+          ? [{ type: 'field', outboundTag: 'socks5-out', network: 'tcp,udp' }]
+          : [])
+      ]
+    }
+  };
+}
+
+// ========== SFTP 安全写文件 ==========
+
+// 通过 SFTP 写文件，避免 heredoc 注入风险
+async function sftpWriteFile(ssh, remotePath, content, mode = 0o644) {
+  const sftp = await ssh.requestSFTP();
+  return new Promise((resolve, reject) => {
+    const stream = sftp.createWriteStream(remotePath, { mode });
+    stream.on('error', reject);
+    stream.on('close', resolve);
+    stream.end(Buffer.from(content, 'utf8'));
+  });
+}
+
+const STRICT_FQDN_RE = /^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$/;
+
+function isValidFqdn(value) {
+  const s = String(value || '').trim();
+  return STRICT_FQDN_RE.test(s);
+}
+
+function parseValidPort(raw, fallback) {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const n = parseInt(raw, 10);
+  if (!Number.isFinite(n) || n < 1 || n > 65535) {
+    throw new Error(`无效端口号: ${raw}（需在 1-65535 之间）`);
+  }
+  return n;
+}
+
+// 将配置推送到节点并重启 xray（优先通过 Agent，SSH 后备）
+async function withSsh(target, fn) {
+  const ssh = new NodeSSH();
+  try {
+    await ssh.connect(buildSshConnectOpts(target));
+    return await fn(ssh);
+  } finally {
+    ssh.dispose();
+  }
+}
+
+async function pushConfigViaAgentOrSsh(node, { wsType, wsConfig, remotePath, fileContent, serviceName, label }) {
+  const agentWs = require('./agent-ws'); // 延迟加载避免循环依赖
+  if (agentWs.isAgentOnline(node.id)) {
+    try {
+      const result = await agentWs.sendCommand(node.id, { type: wsType, config: wsConfig });
+      if (result.success) return true;
+      logger.warn({ nodeId: node.id, nodeName: node.name, error: result.error }, `${label} Agent 失败，回退 SSH`);
+    } catch (e) {
+      logger.warn({ err: e, nodeId: node.id, nodeName: node.name }, `${label} Agent 异常，回退 SSH`);
+    }
+  }
+
+  try {
+    return await withSsh(node, async (ssh) => {
+      const safePath = String(remotePath || '').replace(/'/g, "'\\''");
+      const tmpPath = `${remotePath}.tmp.${crypto.randomBytes(6).toString('hex')}`;
+      const bakPath = `${remotePath}.bak`;
+      const safeTmp = tmpPath.replace(/'/g, "'\\''");
+      const safeBak = bakPath.replace(/'/g, "'\\''");
+      await sftpWriteFile(ssh, tmpPath, fileContent, 0o640);
+      if (serviceName === 'xray') {
+        const testRes = await ssh.execCommand(`xray -test -config '${safeTmp}'`);
+        if (testRes.code !== 0) {
+          await ssh.execCommand(`rm -f '${safeTmp}'`);
+          logger.error({ nodeId: node.id, nodeName: node.name, stderr: (testRes.stderr || testRes.stdout || '').slice(0, 300) }, `${label} xray -test 校验失败，已中止覆盖`);
+          return false;
+        }
+      }
+      const swapCmd = [
+        `if [ -f '${safePath}' ]; then cp -f '${safePath}' '${safeBak}'; fi`,
+        `mv -f '${safeTmp}' '${safePath}'`,
+        `chmod 640 '${safePath}' 2>/dev/null || true`,
+        `if systemctl restart ${serviceName} && sleep 1 && systemctl is-active --quiet ${serviceName}; then echo OK; else if [ -f '${safeBak}' ]; then mv -f '${safeBak}' '${safePath}' && systemctl restart ${serviceName} || true; fi; echo FAIL; fi`,
+      ].join(' && ');
+      const result = await ssh.execCommand(swapCmd);
+      return result.stdout.trim().endsWith('OK');
+    });
+  } catch (err) {
+    logger.error({ err, nodeId: node.id, nodeName: node.name }, `${label} SSH 失败`);
+    return false;
+  }
+}
+
+async function pushConfigToNode(node, config) {
+  const configJson = typeof config === 'string' ? config : JSON.stringify(config, null, 2);
+  return pushConfigViaAgentOrSsh(node, {
+    wsType: 'update_config',
+    wsConfig: config,
+    remotePath: node.xray_config_path || '/usr/local/etc/xray/config.json',
+    fileContent: configJson,
+    serviceName: 'xray',
+    label: '推送配置',
+  });
+}
+
+// 将 Hy2 配置推送到节点并重启 hysteria（优先通过 Agent，SSH 后备）
+async function pushHy2ConfigToNode(node, configYaml) {
+  return pushConfigViaAgentOrSsh(node, {
+    wsType: 'update_hy2_config',
+    wsConfig: configYaml,
+    remotePath: '/etc/hysteria/config.yaml',
+    fileContent: configYaml,
+    serviceName: 'hysteria-server',
+    label: '推送Hy2配置',
+  });
+}
+
+// 生成统一多入站 Xray 配置（支持 Reality / VLESS+WS / SS 任意组合 + 每协议独立 Socks5 落地分流）
+function buildUnifiedXrayConfig(items = []) {
+  const outbounds = [];
+  const socksTagByKey = new Map();
+  let socksSeq = 0;
+
+  function resolveOutboundTag(node) {
+    const s5Host = String(node?.socks5_host || '').trim();
+    if (!s5Host) return 'direct';
+    const s5Port = parseInt(node?.socks5_port, 10) || 1080;
+    const s5User = node?.socks5_user ? String(node.socks5_user) : '';
+    const s5Pass = node?.socks5_pass ? String(node.socks5_pass) : '';
+    const key = `${s5Host}:${s5Port}:${s5User}:${s5Pass}`;
+    if (socksTagByKey.has(key)) return socksTagByKey.get(key);
+    socksSeq += 1;
+    const tag = `socks5-${socksSeq}`;
+    const settings = { address: s5Host, port: s5Port };
+    if (s5User) {
+      settings.user = s5User;
+      settings.pass = s5Pass;
+    }
+    outbounds.push({ protocol: 'socks', tag, settings });
+    socksTagByKey.set(key, tag);
+    return tag;
+  }
+
+  const inbounds = [];
+  const rules = [{ type: 'field', inboundTag: ['api-in'], outboundTag: 'api' }];
+  const usedTags = new Set();
+
+  function uniqueTag(base) {
+    let tag = base;
+    let i = 2;
+    while (usedTags.has(tag)) { tag = `${base}-${i++}`; }
+    usedTags.add(tag);
+    return tag;
+  }
+
+  for (const item of items) {
+    const node = item.node || {};
+    const clients = Array.isArray(item.clients) ? item.clients : [];
+    const protoKey = getNodeProtoKey(node);
+    const outTag = resolveOutboundTag(node);
+
+    if (protoKey === 'ss') {
+      const inboundTag = uniqueTag('ss-in');
+      const ssMethod = node.ss_method || 'aes-256-gcm';
+      inbounds.push({
+        port: node.port,
+        listen: '::',
+        protocol: 'shadowsocks',
+        tag: inboundTag,
+        settings: {
+          clients: clients.map(c => ({ password: c.password || c.id, email: c.email, method: ssMethod, level: 0 })),
+          network: 'tcp,udp',
+        },
+      });
+      rules.push({ type: 'field', inboundTag: [inboundTag], outboundTag: outTag, network: 'tcp,udp' });
+    } else if (protoKey === 'ws') {
+      const inboundTag = uniqueTag('vless-ws-in');
+      const domain = String(node.sni || node.host || '').trim();
+      const wsPath = String(node.ws_path || '/').trim() || '/';
+      const streamSettings = {
+        network: 'ws',
+        security: node.security === 'none' ? 'none' : 'tls',
+        wsSettings: { path: wsPath },
+      };
+      if (streamSettings.security === 'tls') {
+        if (!item.certFile && !isValidFqdn(domain)) {
+          throw new Error(`无效的 VLESS+WS 域名: ${domain}`);
+        }
+        const certDir = `/usr/local/etc/xray/certs/${domain}`;
+        streamSettings.tlsSettings = {
+          certificates: [{
+            certificateFile: item.certFile || `${certDir}/fullchain.pem`,
+            keyFile: item.keyFile || `${certDir}/privkey.pem`,
+          }],
+        };
+      }
+      inbounds.push({
+        port: node.port,
+        listen: '0.0.0.0',
+        protocol: 'vless',
+        tag: inboundTag,
+        settings: {
+          clients: clients.map(c => ({ id: c.id, level: 0, email: c.email })),
+          decryption: 'none',
+        },
+        streamSettings,
+        sniffing: { enabled: true, destOverride: ['http', 'tls', 'quic'] },
+      });
+      rules.push({ type: 'field', inboundTag: [inboundTag], outboundTag: outTag, network: 'tcp,udp' });
+    } else {
+      const inboundTag = uniqueTag('vless-in');
+      const realityOpts = node.reality_private_key
+        ? { privateKey: node.reality_private_key, sni: node.sni || 'www.bing.com', shortId: node.reality_short_id }
+        : null;
+      const streamSettings = { network: 'tcp', security: realityOpts ? 'reality' : 'none' };
+      const vlessClients = realityOpts
+        ? clients.map(c => ({ id: c.id, level: 0, email: c.email, flow: 'xtls-rprx-vision' }))
+        : clients.map(c => ({ id: c.id, level: 0, email: c.email }));
+      if (realityOpts) {
+        streamSettings.realitySettings = {
+          show: false,
+          dest: `${realityOpts.sni}:443`,
+          xver: 0,
+          serverNames: [realityOpts.sni],
+          privateKey: realityOpts.privateKey,
+          shortIds: [realityOpts.shortId],
+        };
+      }
+      inbounds.push({
+        port: node.port,
+        listen: '0.0.0.0',
+        protocol: 'vless',
+        tag: inboundTag,
+        settings: { clients: vlessClients, decryption: 'none' },
+        streamSettings,
+        sniffing: { enabled: true, destOverride: ['http', 'tls', 'quic'] },
+      });
+      rules.push({ type: 'field', inboundTag: [inboundTag], outboundTag: outTag, network: 'tcp,udp' });
+    }
+  }
+
+  inbounds.push({
+    listen: '127.0.0.1', port: 10085,
+    protocol: 'dokodemo-door', tag: 'api-in',
+    settings: { address: '127.0.0.1' },
+  });
+
+  // direct 兜底，每条 inbound 已按 inboundTag 精确指定 outboundTag
+  outbounds.push({ protocol: 'freedom', tag: 'direct' });
+  outbounds.push({ protocol: 'blackhole', tag: 'block' });
+
+  return {
+    log: { loglevel: 'warning' },
+    stats: {},
+    api: { tag: 'api', services: ['StatsService'] },
+    policy: {
+      levels: { '0': { statsUserUplink: true, statsUserDownlink: true } },
+      system: { statsInboundUplink: true, statsInboundDownlink: true, statsOutboundUplink: true, statsOutboundDownlink: true },
+    },
+    inbounds,
+    outbounds,
+    routing: { rules },
+  };
+}
+
+// 同步某个节点的配置（用于新用户注册、轮换等场景）
+async function syncNodeConfig(node, db) {
+  const userUuids = db.getNodeAllUserUuids(node.id);
+
+  // Hy2 节点：使用 Hysteria 2 配置
+  if (node.protocol === 'hy2') {
+    let statsSecret = node.hy2_stats_secret;
+    if (!statsSecret) {
+      statsSecret = crypto.randomBytes(16).toString('hex');
+      db.updateNode(node.id, { hy2_stats_secret: statsSecret });
+    }
+    const users = userUuids.map(u => ({
+      password: u.uuid, email: makeEmail(u.user_id, 'hy2')
+    }));
+    const config = buildHy2Config(node.hy2_port || node.port, users, {
+      statsSecret,
+      obfs: node.hy2_obfs || null,
+      masqueradeUrl: `https://${node.hy2_sni || 'bing.com'}`,
+      socks5Host: node.socks5_host || null,
+      socks5Port: node.socks5_port || 1080,
+      socks5User: node.socks5_user || null,
+      socks5Pass: node.socks5_pass || null,
+    });
+    return await pushHy2ConfigToNode(node, config);
+  }
+
+  // Xray 系节点（VLESS Reality / VLESS+WS / SS）：始终按同机全部 Xray 协议统一生成多入站配置并按 inboundTag 独立分流
+  const peers = findPeerNodes(node, db);
+  const group = [node, ...peers];
+  const items = group.map(n => {
+    const protoKey = getNodeProtoKey(n);
+    const uuids = n.id === node.id ? userUuids : db.getNodeAllUserUuids(n.id);
+    const clients = protoKey === 'ss'
+      ? uuids.map(u => ({ password: u.uuid, email: makeEmail(u.user_id, 'ss') }))
+      : uuids.map(u => ({ id: u.uuid, level: 0, email: makeEmail(u.user_id, protoKey) }));
+    return { node: n, clients };
+  });
+  const config = buildUnifiedXrayConfig(items);
+  return await pushConfigToNode(node, config);
+}
+
+// 查找同机全部 Xray 伙伴节点（VLESS Reality / VLESS+WS / SS，包含临时离线节点防止同步时冲掉入站）
+function findPeerNodes(node, db) {
+  if (!node || node.protocol === 'hy2') return [];
+  const sshHost = node.ssh_host || node.host;
+  const allNodes = db.getAllNodes();
+  return allNodes.filter(n =>
+    n.id !== node.id &&
+    !n.is_manual &&
+    n.protocol !== 'hy2' &&
+    (n.ssh_host || n.host) === sshHost
+  );
+}
+
+function findPeerNode(node, db) {
+  if (node.protocol === 'hy2') return null; // hy2 不参与双协议配对
+  const targetProtocol = node.protocol === 'vless' ? 'ss' : 'vless';
+  return findPeerNodes(node, db).find(n => n.protocol === targetProtocol) || null;
+}
+
+// 同步所有活跃节点的配置
+// 去抖版本：短时间多次调用只执行最后一次
+let _syncDebounceTimer = null;
+let _syncDebounceResolvers = [];
+
+function syncAllNodesConfigDebounced(db) {
+  return new Promise((resolve, reject) => {
+    _syncDebounceResolvers.push({ resolve, reject });
+    if (_syncDebounceTimer) clearTimeout(_syncDebounceTimer);
+    _syncDebounceTimer = setTimeout(async () => {
+      _syncDebounceTimer = null;
+      const resolvers = _syncDebounceResolvers;
+      _syncDebounceResolvers = [];
+      try {
+        const result = await _syncAllNodesConfigImpl(db);
+        resolvers.forEach(r => r.resolve(result));
+      } catch (err) {
+        resolvers.forEach(r => r.reject(err));
+      }
+    }, 3000);
+  });
+}
+
+async function _syncAllNodesConfigImpl(db) {
+  const nodes = db.getAllNodes(true).filter(n => !n.is_manual);
+  let success = 0, failed = 0;
+  const CONCURRENCY = 5;
+  for (let i = 0; i < nodes.length; i += CONCURRENCY) {
+    const batch = nodes.slice(i, i + CONCURRENCY);
+    const results = await Promise.all(batch.map(n => syncNodeConfig(n, db).catch(() => false)));
+    for (const ok of results) { if (ok) success++; else failed++; }
+  }
+  logger.info({ success, failed }, '配置同步完成');
+  if (failed > 0) {
+    const db2 = require('./database'); // 延迟加载避免循环依赖
+    db2.addAuditLog(null, 'config_sync', `配置同步完成 成功:${success} 失败:${failed}`, 'system');
+  }
+  return { success, failed };
+}
+
+// ========== 启用 BBR ==========
+
+// 检测目标机器端口是否可用，若被占用则重新随机选择
+async function pickAvailablePort(ssh, preferredPort, minPort = 20000, maxPort = 50000) {
+  let candidate = preferredPort;
+  for (let i = 0; i < 10; i++) {
+    const check = await ssh.execCommand(`ss -tuln 2>/dev/null | grep -qE "[:.]${candidate}\\b" && echo BUSY || echo FREE`);
+    if (check.stdout.trim() !== 'BUSY') return candidate;
+    candidate = randomPort(minPort, maxPort);
+  }
+  return candidate;
+}
+
+async function enableBBR(ssh) {
+  await ssh.execCommand(
+    'grep -q "net.core.default_qdisc" /etc/sysctl.conf || echo "net.core.default_qdisc=fq" >> /etc/sysctl.conf; ' +
+    'grep -q "net.ipv4.tcp_congestion_control" /etc/sysctl.conf || echo "net.ipv4.tcp_congestion_control=bbr" >> /etc/sysctl.conf; ' +
+    'sysctl -p'
+  );
+}
+
+// ========== 公共部署框架 ==========
+
+async function resolveDeployGeo(sshInfo) {
+  const geo = await detectRegion(sshInfo.host);
+  let displayGeo = geo;
+  let isHomeNetwork = false;
+  if (sshInfo.socks5_host) {
+    isHomeNetwork = true;
+    const socks5Geo = await detectRegion(sshInfo.socks5_host);
+    if (socks5Geo.city && socks5Geo.city !== 'Unknown' && socks5Geo.cityCN !== '未知') {
+      displayGeo = socks5Geo;
+    }
+  }
+  return { vpsGeo: geo, displayGeo, isHomeNetwork };
+}
+
+function buildSshConnectOpts(sshInfo) {
+  // 兼容两种调用形态：
+  // 1) sshInfo 来自 node 表（含 ssh_host 字段，需 fallback 到 host）
+  // 2) sshInfo 来自部署请求（host 字段直接是 SSH 地址）
+  const opts = {
+    host: sshInfo.ssh_host || sshInfo.host,
+    port: sshInfo.ssh_port || 22,
+    username: sshInfo.ssh_user || 'root',
+  };
+  if (sshInfo.ssh_key_path) opts.privateKeyPath = sshInfo.ssh_key_path;
+  else if (sshInfo.ssh_password) opts.password = sshInfo.ssh_password;
+  return opts;
+}
+
+// ========== 部署函数 ==========
+
+async function deployNode(sshInfo, db) {
+  const uuid = uuidv4();
+  let port = 443; // 优先使用 443 端口（若被占用则由 pickAvailablePort 自动回退到随机端口）
+
+  const { vpsGeo, displayGeo, isHomeNetwork } = await resolveDeployGeo(sshInfo);
+
+  const region = `${displayGeo.emoji} ${displayGeo.cityCN}`;
+  const { name, result } = insertNodeWithGeneratedName(db, (generatedName) => ({
+    name: generatedName, host: sshInfo.host, port, uuid,
+    ssh_host: sshInfo.host,
+    ssh_port: sshInfo.ssh_port || 22,
+    ssh_user: sshInfo.ssh_user || 'root',
+    ssh_password: sshInfo.ssh_password,
+    ssh_key_path: sshInfo.ssh_key_path,
+    socks5_host: sshInfo.socks5_host || null,
+    socks5_port: parseInt(sshInfo.socks5_port, 10) || 1080,
+    socks5_user: sshInfo.socks5_user || null,
+    socks5_pass: sshInfo.socks5_pass || null,
+    region,
+    remark: '⏳ 部署中...',
+    is_active: 0
+  }), displayGeo, isHomeNetwork);
+  const nodeId = result.lastInsertRowid;
+
+  // 为所有现有用户在新节点生成 UUID
+  db.ensureAllUsersHaveUuid(nodeId);
+
+  const ssh = new NodeSSH();
+  try {
+    const connectOpts = buildSshConnectOpts(sshInfo);
+
+    logger.info({ nodeName: name, host: sshInfo.host }, '节点部署开始');
+    await ssh.connect(connectOpts);
+    const freePort = await pickAvailablePort(ssh, port, 20000, 50000);
+    if (freePort !== port) {
+      port = freePort;
+      db.updateNode(nodeId, { port });
+    }
+    await enableBBR(ssh);
+
+    // 先安装 xray
+    const installScript = fs.readFileSync(path.join(__dirname, '..', '..', 'templates', 'install-xray.sh'), 'utf8').trim();
+
+    const installResult = await ssh.execCommand(installScript, { execOptions: { timeout: 300000 } });
+    assertInstallOk(installResult);
+
+    // 根据设置决定是否启用 Reality
+    let realityOpts = null;
+    const useReality = db.getSetting('deploy_use_reality') !== '0';
+    if (useReality) {
+      const keyResult = await ssh.execCommand('xray x25519');
+      const output = keyResult.stdout + '\n' + keyResult.stderr;
+      const privMatch = output.match(/Private\s*[Kk]ey:\s*(\S+)/);
+      const pubMatch = output.match(/Public\s*[Kk]ey:\s*(\S+)/) || output.match(/Password\s*(?:\([^)]*\))?:\s*(\S+)/);
+      if (!privMatch || !pubMatch) throw new Error('Reality 密钥生成失败: ' + output.substring(0, 200));
+      const realityPrivateKey = privMatch[1];
+      const realityPublicKey = pubMatch[1];
+      const realityShortId = crypto.randomBytes(4).toString('hex');
+      const sni = 'www.bing.com';
+      logger.info({ nodeId, nodeName: name, sni }, 'VLESS Reality SNI 已设为固定值');
+      db.updateNode(nodeId, { security: 'reality', reality_private_key: realityPrivateKey, reality_public_key: realityPublicKey, reality_short_id: realityShortId, sni });
+      realityOpts = { privateKey: realityPrivateKey, sni, shortId: realityShortId };
+    }
+
+    // 生成多用户配置
+    const userUuids = db.getNodeAllUserUuids(nodeId);
+    const clients = userUuids.length > 0
+      ? userUuids.map(u => ({ id: u.uuid, level: 0, email: makeEmail(u.user_id, 'vless') }))
+      : [{ id: uuid, level: 0, email: 'default@panel' }];
+
+    const outbounds = buildOutboundsBySocks(sshInfo.socks5_host, sshInfo.socks5_port, sshInfo.socks5_user, sshInfo.socks5_pass);
+
+    const config = buildXrayConfig(port, clients, outbounds, realityOpts);
+    const configJson = JSON.stringify(config, null, 2);
+    const configPath = '/usr/local/etc/xray/config.json';
+
+    await ssh.execCommand('mkdir -p /usr/local/etc/xray');
+    await sftpWriteFile(ssh, configPath, configJson, 0o644);
+
+    // 开放防火墙端口
+    await ssh.execCommand(`
+      iptables -C INPUT -p tcp --dport ${port} -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport ${port} -j ACCEPT
+      iptables -C INPUT -p udp --dport ${port} -j ACCEPT 2>/dev/null || iptables -I INPUT -p udp --dport ${port} -j ACCEPT
+      ip6tables -C INPUT -p tcp --dport ${port} -j ACCEPT 2>/dev/null || ip6tables -I INPUT -p tcp --dport ${port} -j ACCEPT
+      ip6tables -C INPUT -p udp --dport ${port} -j ACCEPT 2>/dev/null || ip6tables -I INPUT -p udp --dport ${port} -j ACCEPT
+      command -v netfilter-persistent &>/dev/null && netfilter-persistent save || true
+    `);
+
+    const startResult = await ssh.execCommand('systemctl enable xray && systemctl restart xray && sleep 2 && systemctl is-active --quiet xray && echo DEPLOY_OK || echo DEPLOY_FAIL');
+
+    if (startResult.stdout.includes('DEPLOY_OK')) {
+      db.updateNode(nodeId, { is_active: 1, remark: '' });
+      db.addAuditLog(sshInfo.triggered_by || null, 'node_deploy', `部署成功: ${name} (${sshInfo.host}:${port}) [${clients.length}用户]`, 'system');
+      logger.info({ nodeId, nodeName: name, host: sshInfo.host, port, userCount: clients.length }, '节点部署成功');
+
+      // TG 通知
+      try { notify.deploy(name, true, { protocol: realityOpts ? 'VLESS Reality (TCP)' : 'VLESS (TCP)', endpoint: `${sshInfo.host}:${port}`, outbound: sshInfo.socks5_host ? `Socks5 落地 → ${sshInfo.socks5_host}:${parseInt(sshInfo.socks5_port, 10) || 1080}` : '直连（数据中心 IP）', users: clients.length }); } catch (err) {
+        logger.debug({ err, nodeId, name }, '发送部署成功通知失败，已忽略');
+      }
+
+      // 自动安装 Agent
+      try {
+        await installAgentOnNode(ssh, nodeId, db);
+      } catch (agentErr) {
+        logger.error({ err: agentErr, nodeId, nodeName: name }, 'Agent 安装失败');
+      }
+    } else {
+      const errMsg = (startResult.stderr || startResult.stdout).substring(0, 200);
+      db.updateNode(nodeId, { remark: `❌ 部署失败: ${errMsg}` });
+      db.addAuditLog(sshInfo.triggered_by || null, 'node_deploy_fail', `部署失败: ${name} - ${errMsg}`, 'system');
+      logger.error({ nodeId, nodeName: name, error: errMsg }, '节点部署失败');
+      try { notify.deploy(name, false, errMsg); } catch (err) {
+        logger.debug({ err, nodeId, name }, '发送部署失败通知失败，已忽略');
+      }
+    }
+  } catch (err) {
+    db.updateNode(nodeId, { remark: `❌ ${err.message}` });
+    db.addAuditLog(sshInfo.triggered_by || null, 'node_deploy_fail', `部署异常: ${name} - ${err.message}`, 'system');
+    logger.error({ err, nodeId, nodeName: name }, '节点部署异常');
+    try { notify.deploy(name, false, err.message); } catch (notifyErr) {
+      logger.debug({ err: notifyErr, nodeId, name }, '发送部署异常通知失败，已忽略');
+    }
+  } finally {
+    ssh.dispose();
+  }
+}
+
+/**
+ * 通过已有 SSH 连接在节点上安装 Agent
+ */
+async function installAgentOnNode(ssh, nodeId, db) {
+  // 获取节点独立 token
+  const node = db.getNodeById(nodeId);
+  const agentToken = node?.agent_token;
+  if (!agentToken) {
+    logger.info({ nodeId }, 'Agent 安装跳过：节点无 agent_token');
+    return;
+  }
+  const serverUrl = process.env.AGENT_WS_URL;
+  if (!serverUrl) {
+    logger.warn({ nodeId }, 'AGENT_WS_URL 未设置，跳过 Agent 安装。请在 .env 中设置 PANEL_DOMAIN 或 AGENT_WS_URL');
+    return;
+  }
+
+  logger.info({ nodeId, serverUrl }, 'Agent 安装开始');
+
+  // 安装 Node.js（如果没有）
+  const nodeCheck = await ssh.execCommand('command -v node && node -v || echo "NO_NODE"', { execOptions: { timeout: 10000 } });
+  if (nodeCheck.stdout.includes('NO_NODE')) {
+    logger.info({ nodeId }, 'Agent 安装：开始安装 Node.js');
+    const installNode = await ssh.execCommand(
+      'curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && apt-get install -y nodejs',
+      { execOptions: { timeout: 180000 } }
+    );
+    if (installNode.code !== 0 && installNode.code !== null) {
+      throw new Error('Node.js 安装失败: ' + (installNode.stderr || '').substring(0, 200));
+    }
+  }
+
+  // 读取 agent.js 内容并通过 SSH 写入节点
+  const agentJsPath = path.join(__dirname, '..', '..', 'node-agent', 'agent.js');
+  const agentCode = fs.readFileSync(agentJsPath, 'utf8');
+
+  // 写入 agent.js
+  await ssh.execCommand('mkdir -p /opt/vless-agent /usr/local/etc/xray');
+  await sftpWriteFile(ssh, '/opt/vless-agent/agent.js', agentCode, 0o755);
+  await ssh.execCommand('chmod 755 /opt/vless-agent/agent.js');
+
+  // 写入配置（根据协议决定是否开启 IPv6 检测）
+  const needCheckIPv6 = node.protocol === 'ss' || !!findPeerNode(node, db);
+  const configJson = JSON.stringify({ server: serverUrl, token: agentToken, nodeId, checkIPv6: needCheckIPv6 }, null, 2);
+  await ssh.execCommand('mkdir -p /etc/vless-agent');
+  await sftpWriteFile(ssh, '/etc/vless-agent/config.json', configJson, 0o600);
+  await ssh.execCommand('chmod 600 /etc/vless-agent/config.json');
+
+  // IPv6 节点修复：xray 转发场景下 IPv6 forwarding=1，Linux 默认会忽略 RA 默认路由，
+  // 需要 accept_ra=2 才能在转发模式下接受 RA。AWS VPC 某些子网仅靠 RA 广播默认网关，
+  // 不修则会出现「IPv6 地址有但 ::/0 路由缺失」导致出站全断。
+  if (needCheckIPv6) {
+    const sysctlConf = [
+      '# 修复 IPv6 转发场景下 RA 默认路由不被接受的问题',
+      'net.ipv6.conf.all.accept_ra = 2',
+      'net.ipv6.conf.default.accept_ra = 2',
+    ].join('\n');
+    await sftpWriteFile(ssh, '/etc/sysctl.d/99-ipv6-accept-ra.conf', sysctlConf);
+    await ssh.execCommand('sysctl -p /etc/sysctl.d/99-ipv6-accept-ra.conf >/dev/null 2>&1 || true');
+    // 对所有以太网接口立即生效
+    await ssh.execCommand("for iface in $(ls /sys/class/net 2>/dev/null | grep -E '^(eth|ens|enp)'); do sysctl -w net.ipv6.conf.${iface}.accept_ra=2 >/dev/null 2>&1 || true; done");
+  }
+
+  // 创建 systemd service 并启动
+  const nodeBin = (await ssh.execCommand('which node')).stdout.trim() || '/usr/bin/node';
+  const serviceTemplate = fs.readFileSync(path.join(__dirname, '..', '..', 'templates', 'vless-agent.service'), 'utf8');
+  const serviceContent = serviceTemplate.replace('{{NODE_BIN}}', nodeBin).trim();
+
+  await sftpWriteFile(ssh, '/etc/systemd/system/vless-agent.service', serviceContent);
+  await ssh.execCommand('systemctl daemon-reload && systemctl enable vless-agent && systemctl restart vless-agent');
+
+  logger.info({ nodeId }, 'Agent 安装完成');
+}
+
+// ========== IPv6 SS 自动部署 ==========
+
+// 生成 SS 多用户 xray 配置（带 stats）
+function buildSsXrayConfig(port, clients, ssMethod, outbounds = null) {
+  const finalOutbounds = Array.isArray(outbounds) && outbounds.length > 0
+    ? outbounds
+    : [
+      { tag: 'direct', protocol: 'freedom' },
+      { tag: 'block', protocol: 'blackhole' }
+    ];
+  return {
+    log: { loglevel: 'warning' },
+    stats: {},
+    api: { tag: 'api', services: ['StatsService'] },
+    policy: {
+      levels: { '0': { statsUserUplink: true, statsUserDownlink: true } },
+      system: { statsInboundUplink: true, statsInboundDownlink: true, statsOutboundUplink: true, statsOutboundDownlink: true }
+    },
+    inbounds: [
+      {
+        port, listen: '::', protocol: 'shadowsocks', tag: 'ss-in',
+        settings: {
+          clients: clients.map(c => ({
+            password: c.password, email: c.email, method: ssMethod, level: 0
+          })),
+          network: 'tcp,udp'
+        }
+      },
+      {
+        listen: '127.0.0.1', port: 10085,
+        protocol: 'dokodemo-door', tag: 'api-in',
+        settings: { address: '127.0.0.1' }
+      }
+    ],
+    outbounds: finalOutbounds,
+    routing: {
+      rules: [
+        { type: 'field', inboundTag: ['api-in'], outboundTag: 'api' },
+        ...(finalOutbounds[0]?.tag === 'socks5-out'
+          ? [{ type: 'field', outboundTag: 'socks5-out', network: 'tcp,udp' }]
+          : [])
+      ]
+    }
+  };
+}
+
+// 生成双协议 xray 配置（VLESS IPv4 + SS IPv6）
+function buildDualXrayConfig(vlessPort, ssPort, vlessClients, ssClients, ssMethod, outbounds, realityOpts) {
+  const vlessStreamSettings = { network: 'tcp', security: realityOpts ? 'reality' : 'none' };
+  const vlessClientsWithFlow = realityOpts
+    ? vlessClients.map(c => ({ ...c, flow: 'xtls-rprx-vision' }))
+    : vlessClients;
+  if (realityOpts) {
+    vlessStreamSettings.realitySettings = {
+      show: false,
+      dest: `${realityOpts.sni}:443`,
+      xver: 0,
+      serverNames: [realityOpts.sni],
+      privateKey: realityOpts.privateKey,
+      shortIds: [realityOpts.shortId]
+    };
+  }
+  return {
+    log: { loglevel: 'warning' },
+    stats: {},
+    api: { tag: 'api', services: ['StatsService'] },
+    policy: {
+      levels: { '0': { statsUserUplink: true, statsUserDownlink: true } },
+      system: { statsInboundUplink: true, statsInboundDownlink: true, statsOutboundUplink: true, statsOutboundDownlink: true }
+    },
+    inbounds: [
+      {
+        port: vlessPort, listen: '0.0.0.0', protocol: 'vless', tag: 'vless-in',
+        settings: { clients: vlessClientsWithFlow, decryption: 'none' },
+        streamSettings: vlessStreamSettings,
+        sniffing: { enabled: true, destOverride: ['http', 'tls', 'quic'] }
+      },
+      {
+        port: ssPort, listen: '::', protocol: 'shadowsocks', tag: 'ss-in',
+        settings: {
+          clients: ssClients.map(c => ({
+            password: c.password, email: c.email, method: ssMethod, level: 0
+          })),
+          network: 'tcp,udp'
+        }
+      },
+      {
+        listen: '127.0.0.1', port: 10085,
+        protocol: 'dokodemo-door', tag: 'api-in',
+        settings: { address: '127.0.0.1' }
+      }
+    ],
+    outbounds,
+    routing: {
+      rules: [
+        { type: 'field', inboundTag: ['api-in'], outboundTag: 'api' },
+        ...(outbounds[0]?.tag === 'socks5-out'
+          ? [{ type: 'field', outboundTag: 'socks5-out', network: 'tcp,udp' }]
+          : [])
+      ]
+    }
+  };
+}
+
+async function deploySsNode(sshInfo, db) {
+  // 确保数据库已初始化
+  if (typeof db.getDb === 'function') db.getDb();
+
+  const port = randomPort();
+  const ssPassword = crypto.randomBytes(16).toString('base64');
+  const ssMethod = sshInfo.ss_method || 'aes-256-gcm';
+
+  const { displayGeo, isHomeNetwork: hasSocks5 } = await resolveDeployGeo(sshInfo);
+  const region = `${displayGeo.emoji} ${displayGeo.cityCN}`;
+  const { name, result } = insertNodeWithGeneratedName(db, (generatedName) => ({
+    name: generatedName, host: sshInfo.host, port, uuid: '00000000-0000-0000-0000-000000000000',
+    protocol: 'ss', ip_version: 6, ss_method: ssMethod, ss_password: ssPassword,
+    ssh_host: sshInfo.host,
+    ssh_port: sshInfo.ssh_port || 22,
+    ssh_user: sshInfo.ssh_user || 'root',
+    ssh_password: sshInfo.ssh_password,
+    ssh_key_path: sshInfo.ssh_key_path,
+    socks5_host: sshInfo.socks5_host || null,
+    socks5_port: parseInt(sshInfo.socks5_port, 10) || 1080,
+    socks5_user: sshInfo.socks5_user || null,
+    socks5_pass: sshInfo.socks5_pass || null,
+    region, remark: '⏳ 部署中...', is_active: 0
+  }), displayGeo, hasSocks5);
+  const nodeId = result.lastInsertRowid;
+
+  const ssh = new NodeSSH();
+  try {
+    const connectOpts = buildSshConnectOpts(sshInfo);
+
+    logger.info({ nodeName: name, host: sshInfo.host }, 'SS 部署开始');
+    await ssh.connect(connectOpts);
+    await enableBBR(ssh);
+
+    // 检测 IPv6 地址
+    const ipv6Result = await ssh.execCommand("ip -6 addr show scope global | grep inet6 | head -1 | awk '{print $2}' | cut -d/ -f1");
+    const ipv6Addr = (ipv6Result.stdout || '').trim();
+    if (!ipv6Addr) {
+      throw new Error('服务器没有 IPv6 地址');
+    }
+    logger.info({ nodeName: name, host: sshInfo.host, ipv6: ipv6Addr }, 'SS 部署检测到 IPv6');
+
+    // 更新节点 host 为 IPv6 地址
+    db.updateNode(nodeId, { host: ipv6Addr });
+
+    // 安装 xray
+    const installScript = fs.readFileSync(path.join(__dirname, '..', '..', 'templates', 'install-xray.sh'), 'utf8').trim();
+    const installResult = await ssh.execCommand(installScript, { execOptions: { timeout: 300000 } });
+    assertInstallOk(installResult);
+
+    // 为所有现有用户在新节点生成 UUID（用作 SS 密码）
+    db.ensureAllUsersHaveUuid(nodeId);
+
+    // 生成多用户 SS 配置（带 stats）
+    const userUuids = db.getNodeAllUserUuids(nodeId);
+    const clients = userUuids.length > 0
+      ? userUuids.map(u => ({ password: u.uuid, email: makeEmail(u.user_id, 'ss') }))
+      : [{ password: ssPassword, email: 'default@panel' }];
+
+    const outbounds = buildOutboundsBySocks(sshInfo.socks5_host, sshInfo.socks5_port, sshInfo.socks5_user, sshInfo.socks5_pass);
+    const config = buildSsXrayConfig(port, clients, ssMethod, outbounds);
+    const configJson = JSON.stringify(config, null, 2);
+    await ssh.execCommand('mkdir -p /usr/local/etc/xray');
+    await sftpWriteFile(ssh, '/usr/local/etc/xray/config.json', configJson, 0o644);
+
+    // 开放防火墙端口
+    await ssh.execCommand(`
+      iptables -C INPUT -p tcp --dport ${port} -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport ${port} -j ACCEPT
+      iptables -C INPUT -p udp --dport ${port} -j ACCEPT 2>/dev/null || iptables -I INPUT -p udp --dport ${port} -j ACCEPT
+      ip6tables -C INPUT -p tcp --dport ${port} -j ACCEPT 2>/dev/null || ip6tables -I INPUT -p tcp --dport ${port} -j ACCEPT
+      ip6tables -C INPUT -p udp --dport ${port} -j ACCEPT 2>/dev/null || ip6tables -I INPUT -p udp --dport ${port} -j ACCEPT
+      command -v netfilter-persistent &>/dev/null && netfilter-persistent save || true
+    `);
+
+    // 启动 xray
+    const startResult = await ssh.execCommand('systemctl enable xray && systemctl restart xray && sleep 2 && systemctl is-active --quiet xray && echo DEPLOY_OK || echo DEPLOY_FAIL');
+
+    if (startResult.stdout.includes('DEPLOY_OK')) {
+      db.updateNode(nodeId, { is_active: 1, remark: '' });
+      db.addAuditLog(sshInfo.triggered_by || null, 'node_deploy_ss', `SS部署成功: ${name} (IPv6: ${ipv6Addr}:${port})`, 'system');
+      logger.info({ nodeId, nodeName: name, ipv6: ipv6Addr, port }, 'SS 部署成功');
+      try { notify.deploy(name, true, { protocol: 'Shadowsocks (IPv6)', endpoint: `[${ipv6Addr}]:${port}`, outbound: sshInfo.socks5_host ? `Socks5 落地 → ${sshInfo.socks5_host}:${parseInt(sshInfo.socks5_port, 10) || 1080}` : '直连（数据中心 IP）', users: clients.length, extra: `加密：${ssMethod}` }); } catch (err) {
+        logger.debug({ err, nodeId, name }, '发送 SS 部署成功通知失败，已忽略');
+      }
+
+      // 安装 Agent
+      try { await installAgentOnNode(ssh, nodeId, db); } catch (e) {
+        logger.error({ err: e, nodeId, nodeName: name }, 'SS 节点 Agent 安装失败');
+      }
+    } else {
+      const errMsg = (startResult.stderr || startResult.stdout).substring(0, 200);
+      db.updateNode(nodeId, { remark: `❌ 部署失败: ${errMsg}` });
+      db.addAuditLog(sshInfo.triggered_by || null, 'node_deploy_ss_fail', `SS部署失败: ${name} - ${errMsg}`, 'system');
+      logger.error({ nodeId, nodeName: name, error: errMsg }, 'SS 部署失败');
+      try { notify.deploy(name, false, errMsg); } catch (err) {
+        logger.debug({ err, nodeId, name }, '发送 SS 部署失败通知失败，已忽略');
+      }
+    }
+  } catch (err) {
+    db.updateNode(nodeId, { remark: `❌ ${err.message}` });
+    db.addAuditLog(sshInfo.triggered_by || null, 'node_deploy_ss_fail', `SS部署异常: ${name} - ${err.message}`, 'system');
+    logger.error({ err, nodeId, nodeName: name }, 'SS 部署异常');
+    try { notify.deploy(name, false, err.message); } catch (notifyErr) {
+      logger.debug({ err: notifyErr, nodeId, name }, '发送 SS 部署异常通知失败，已忽略');
+    }
+  } finally {
+    ssh.dispose();
+  }
+}
+
+// ========== 双协议部署（VLESS IPv4 + SS IPv6 同机）==========
+
+async function deployDualNode(sshInfo, db) {
+  if (typeof db.getDb === 'function') db.getDb();
+
+  let vlessPort = 443; // 优先使用 443 端口（若被占用则由 pickAvailablePort 自动回退到随机端口）
+  const ssPort = randomPort(10000, 60000);
+  const uuid = uuidv4();
+  const ssPassword = crypto.randomBytes(16).toString('base64');
+  const ssMethod = sshInfo.ss_method || 'aes-256-gcm';
+
+  const { vpsGeo, displayGeo, isHomeNetwork } = await resolveDeployGeo(sshInfo);
+
+  const region = `${displayGeo.emoji} ${displayGeo.cityCN}`;
+  const { vlessName, ssName, vlessResult, ssResult } = insertDualNodesWithGeneratedName(
+    db,
+    (generatedName) => ({
+      name: generatedName, host: sshInfo.host, port: vlessPort, uuid,
+      protocol: 'vless', ip_version: 4,
+      ssh_host: sshInfo.host, ssh_port: sshInfo.ssh_port || 22,
+      ssh_user: sshInfo.ssh_user || 'root', ssh_password: sshInfo.ssh_password,
+      ssh_key_path: sshInfo.ssh_key_path,
+      socks5_host: sshInfo.socks5_host || null, socks5_port: parseInt(sshInfo.socks5_port) || 1080,
+      socks5_user: sshInfo.socks5_user || null, socks5_pass: sshInfo.socks5_pass || null,
+      region, remark: '⏳ 部署中...', is_active: 0
+    }),
+    (generatedName) => ({
+      name: generatedName, host: sshInfo.host, port: ssPort,
+      uuid: '00000000-0000-0000-0000-000000000000',
+      protocol: 'ss', ip_version: 6, ss_method: ssMethod, ss_password: ssPassword,
+      ssh_host: sshInfo.host, ssh_port: sshInfo.ssh_port || 22,
+      ssh_user: sshInfo.ssh_user || 'root', ssh_password: sshInfo.ssh_password,
+      ssh_key_path: sshInfo.ssh_key_path,
+      socks5_host: sshInfo.socks5_host || null, socks5_port: parseInt(sshInfo.socks5_port, 10) || 1080,
+      socks5_user: sshInfo.socks5_user || null, socks5_pass: sshInfo.socks5_pass || null,
+      region, remark: '⏳ 部署中...', is_active: 0
+    }),
+    displayGeo,
+    isHomeNetwork
+  );
+  const vlessNodeId = vlessResult.lastInsertRowid;
+  const ssNodeId = ssResult.lastInsertRowid;
+
+  // 为所有用户生成 UUID
+  db.ensureAllUsersHaveUuid(vlessNodeId);
+  db.ensureAllUsersHaveUuid(ssNodeId);
+
+  const ssh = new NodeSSH();
+  try {
+    const connectOpts = buildSshConnectOpts(sshInfo);
+
+    logger.info({ vlessName, ssName, host: sshInfo.host }, '双协议部署开始');
+    await ssh.connect(connectOpts);
+    const freeVlessPort = await pickAvailablePort(ssh, vlessPort, 20000, 50000);
+    if (freeVlessPort !== vlessPort) {
+      vlessPort = freeVlessPort;
+      db.updateNode(vlessNodeId, { port: vlessPort });
+    }
+    await enableBBR(ssh);
+
+    // 检测 IPv6 地址
+    const ipv6Result = await ssh.execCommand("ip -6 addr show scope global | grep inet6 | head -1 | awk '{print $2}' | cut -d/ -f1");
+    const ipv6Addr = (ipv6Result.stdout || '').trim();
+    if (!ipv6Addr) {
+      throw new Error('服务器没有 IPv6 地址，无法进行双协议部署');
+    }
+    logger.info({ vlessName, ssName, host: sshInfo.host, ipv6: ipv6Addr }, '双协议部署检测到 IPv6');
+    db.updateNode(ssNodeId, { host: ipv6Addr });
+
+    // 安装 xray
+    const installScript = fs.readFileSync(path.join(__dirname, '..', '..', 'templates', 'install-xray.sh'), 'utf8').trim();
+    const installResult = await ssh.execCommand(installScript, { execOptions: { timeout: 300000 } });
+    assertInstallOk(installResult);
+
+    // 根据设置决定是否启用 Reality
+    let realityOpts = null;
+    const useReality = db.getSetting('deploy_use_reality') !== '0';
+    if (useReality) {
+      const keyResult = await ssh.execCommand('xray x25519');
+      const output = keyResult.stdout + '\n' + keyResult.stderr;
+      const privMatch = output.match(/Private\s*[Kk]ey:\s*(\S+)/);
+      const pubMatch = output.match(/Public\s*[Kk]ey:\s*(\S+)/) || output.match(/Password\s*(?:\([^)]*\))?:\s*(\S+)/);
+      if (!privMatch || !pubMatch) throw new Error('Reality 密钥生成失败');
+      const realityPrivateKey = privMatch[1];
+      const realityPublicKey = pubMatch[1];
+      const realityShortId = crypto.randomBytes(4).toString('hex');
+      const sni = 'www.bing.com';
+      logger.info({ nodeId: vlessNodeId, nodeName: vlessName, sni }, '双协议 Reality SNI 已设为固定值');
+      db.updateNode(vlessNodeId, { security: 'reality', reality_private_key: realityPrivateKey, reality_public_key: realityPublicKey, reality_short_id: realityShortId, sni });
+      realityOpts = { privateKey: realityPrivateKey, sni, shortId: realityShortId };
+    }
+
+    // 构建双协议配置
+    const vlessUuids = db.getNodeAllUserUuids(vlessNodeId);
+    const vlessClients = vlessUuids.length > 0
+      ? vlessUuids.map(u => ({ id: u.uuid, level: 0, email: makeEmail(u.user_id, 'vless') }))
+      : [{ id: uuid, level: 0, email: 'default@panel' }];
+
+    const ssUuids = db.getNodeAllUserUuids(ssNodeId);
+    const ssClients = ssUuids.length > 0
+      ? ssUuids.map(u => ({ password: u.uuid, email: makeEmail(u.user_id, 'ss') }))
+      : [{ password: ssPassword, email: 'default@panel' }];
+
+    const outbounds = buildOutboundsBySocks(sshInfo.socks5_host, sshInfo.socks5_port, sshInfo.socks5_user, sshInfo.socks5_pass);
+
+    const config = buildDualXrayConfig(vlessPort, ssPort, vlessClients, ssClients, ssMethod, outbounds, realityOpts);
+    const configJson = JSON.stringify(config, null, 2);
+
+    await ssh.execCommand('mkdir -p /usr/local/etc/xray');
+    await sftpWriteFile(ssh, '/usr/local/etc/xray/config.json', configJson, 0o644);
+
+    // 开放两个端口
+    await ssh.execCommand(`
+      for P in ${vlessPort} ${ssPort}; do
+        iptables -C INPUT -p tcp --dport $P -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport $P -j ACCEPT
+        iptables -C INPUT -p udp --dport $P -j ACCEPT 2>/dev/null || iptables -I INPUT -p udp --dport $P -j ACCEPT
+        ip6tables -C INPUT -p tcp --dport $P -j ACCEPT 2>/dev/null || ip6tables -I INPUT -p tcp --dport $P -j ACCEPT
+        ip6tables -C INPUT -p udp --dport $P -j ACCEPT 2>/dev/null || ip6tables -I INPUT -p udp --dport $P -j ACCEPT
+      done
+      command -v netfilter-persistent &>/dev/null && netfilter-persistent save || true
+    `);
+
+    // 启动 xray
+    const startResult = await ssh.execCommand('systemctl enable xray && systemctl restart xray && sleep 2 && systemctl is-active --quiet xray && echo DEPLOY_OK || echo DEPLOY_FAIL');
+
+    if (startResult.stdout.includes('DEPLOY_OK')) {
+      db.updateNode(vlessNodeId, { is_active: 1, remark: '' });
+      db.updateNode(ssNodeId, { is_active: 1, remark: '' });
+      const msg = `双协议部署成功: ${vlessName} (VLESS ${sshInfo.host}:${vlessPort}) + ${ssName} (SS IPv6 ${ipv6Addr}:${ssPort})`;
+      db.addAuditLog(sshInfo.triggered_by || null, 'node_deploy_dual', msg, 'system');
+      logger.info({ vlessNodeId, ssNodeId, message: msg }, '双协议部署成功');
+      try { notify.deploy(vlessName, true, { protocol: '双协议（VLESS + SS IPv6）', endpoint: `VLESS ${sshInfo.host}:${vlessPort} · SS [${ipv6Addr}]:${ssPort}`, outbound: sshInfo.socks5_host ? `Socks5 落地 → ${sshInfo.socks5_host}:${parseInt(sshInfo.socks5_port, 10) || 1080}` : '直连（数据中心 IP）', extra: `副节点：${ssName}` }); } catch (err) {
+        logger.debug({ err, vlessNodeId, vlessName }, '发送双协议部署成功通知失败，已忽略');
+      }
+
+      // 安装 Agent（用 VLESS 节点 ID）
+      try { await installAgentOnNode(ssh, vlessNodeId, db); } catch (e) {
+        logger.error({ err: e, nodeId: vlessNodeId, nodeName: vlessName }, '双协议节点 Agent 安装失败');
+      }
+    } else {
+      const errMsg = (startResult.stderr || startResult.stdout).substring(0, 200);
+      db.updateNode(vlessNodeId, { remark: `❌ 部署失败: ${errMsg}` });
+      db.updateNode(ssNodeId, { remark: `❌ 部署失败: ${errMsg}` });
+      db.addAuditLog(sshInfo.triggered_by || null, 'node_deploy_dual_fail', `双协议部署失败: ${errMsg}`, 'system');
+      logger.error({ vlessNodeId, ssNodeId, error: errMsg }, '双协议部署失败');
+      try { notify.deploy(vlessName, false, errMsg); } catch (err) {
+        logger.debug({ err, vlessNodeId, vlessName }, '发送双协议部署失败通知失败，已忽略');
+      }
+    }
+  } catch (err) {
+    db.updateNode(vlessNodeId, { remark: `❌ ${err.message}` });
+    db.updateNode(ssNodeId, { remark: `❌ ${err.message}` });
+    db.addAuditLog(sshInfo.triggered_by || null, 'node_deploy_dual_fail', `双协议部署异常: ${err.message}`, 'system');
+    logger.error({ err, vlessNodeId, ssNodeId }, '双协议部署异常');
+    try { notify.deploy(vlessName, false, err.message); } catch (notifyErr) {
+      logger.debug({ err: notifyErr, vlessNodeId, vlessName }, '发送双协议部署异常通知失败，已忽略');
+    }
+  } finally {
+    ssh.dispose();
+  }
+}
+
+// ========== Hysteria 2 部署 ==========
+
+// 生成 Hysteria 2 服务端 YAML 配置（自签证书）
+function yamlEscape(s) {
+  return String(s).replace(/[\r\n\0]/g, '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function buildHy2Config(port, users, opts = {}) {
+  const statsSecret = opts.statsSecret || crypto.randomBytes(16).toString('hex');
+  const outboundName = opts.socks5Host ? 'socks5out' : null;
+  const lines = [
+    `listen: :${port}`,
+    '',
+    'tls:',
+    '  cert: /etc/hysteria/cert.pem',
+    '  key: /etc/hysteria/key.pem',
+    '',
+    'auth:',
+    '  type: userpass',
+    '  userpass:',
+  ];
+  for (const u of users) {
+    // hy2 userpass 的 key 不能含 @ 号（会破坏客户端 URI 解析）
+    const username = u.hy2Username || u.email.replace(/@.*$/, '');
+    lines.push(`    "${yamlEscape(username)}": "${yamlEscape(u.password)}"`);
+  }
+  lines.push('');
+  if (opts.obfs) {
+    lines.push('obfs:');
+    lines.push('  type: salamander');
+    lines.push(`  salamander:`);
+    lines.push(`    password: "${yamlEscape(opts.obfs)}"`);
+    lines.push('');
+  }
+  // 协议嗅探（用于 ACL 域名匹配）
+  lines.push('sniff:');
+  lines.push('  enable: true');
+  lines.push('  timeout: 2s');
+  lines.push('');
+  // ACL 防滥用规则：阻止扫描、内网探测、高风险端口
+  lines.push('acl:');
+  lines.push('  inline:');
+  // 阻止访问内网/回环/链路本地地址（防 SSRF / 内网探测）
+  lines.push('    - reject(10.0.0.0/8)');
+  lines.push('    - reject(172.16.0.0/12)');
+  lines.push('    - reject(192.168.0.0/16)');
+  lines.push('    - reject(169.254.0.0/16)');
+  lines.push('    - reject(127.0.0.0/8)');
+  lines.push('    - reject(100.64.0.0/10)');
+  // 仅阻止无合法代理用途的危险端口（垃圾邮件、SMB 蠕虫、Telnet）
+  // SSH(22)/数据库(3306,5432,6379)/RDP(3389) 等开发者常用端口不封，
+  // 通过 Agent 连接速率监控识别扫描行为（正常用户连几台，扫描器连几百台）
+  lines.push('    - reject(all, tcp/23)');   // Telnet — 几乎无合法用途
+  lines.push('    - reject(all, tcp/25)');   // SMTP — 发垃圾邮件
+  lines.push('    - reject(all, udp/25)');
+  lines.push('    - reject(all, tcp/135)');  // Windows RPC — SMB 蠕虫
+  lines.push('    - reject(all, tcp/139)');  // NetBIOS — SMB 蠕虫
+  lines.push('    - reject(all, tcp/445)');  // SMB — 永恒之蓝等漏洞利用
+  lines.push('    - reject(all, udp/137)');  // NetBIOS Name Service
+  lines.push('    - reject(all, udp/138)');  // NetBIOS Datagram
+  // 默认放行出口规则：配置 SOCKS5 时路由至 SOCKS5 落地，否则 direct
+  const defaultAction = outboundName ? `${outboundName}(all)` : 'direct(all)';
+  lines.push(`    - ${defaultAction}`);
+  lines.push('');
+  // 不设 bandwidth，由客户端自行探测，服务端不限速
+  lines.push('masquerade:');
+  lines.push('  type: proxy');
+  lines.push('  proxy:');
+  lines.push(`    url: "${yamlEscape(opts.masqueradeUrl || 'https://www.bing.com')}"`);
+  lines.push('    rewriteHost: true');
+  lines.push('');
+  // SOCKS5 落地出口
+  if (opts.socks5Host) {
+    lines.push('outbounds:');
+    lines.push(`  - name: ${outboundName}`);
+    lines.push('    type: socks5');
+    lines.push('    socks5:');
+    lines.push(`      addr: "${yamlEscape(opts.socks5Host)}:${opts.socks5Port || 1080}"`);
+    if (opts.socks5User) {
+      lines.push(`      username: "${yamlEscape(opts.socks5User)}"`);
+      lines.push(`      password: "${yamlEscape(opts.socks5Pass || '')}"`);
+    }
+    lines.push('');
+  }
+
+  lines.push('trafficStats:');
+  lines.push('  listen: 127.0.0.1:7653');
+  lines.push(`  secret: "${statsSecret}"`);
+  lines.push('');
+  return lines.join('\n');
+}
+
+async function deployHy2Node(sshInfo, db) {
+  if (typeof db.getDb === 'function') db.getDb();
+
+  const port = randomPort();
+  const statsSecret = crypto.randomBytes(16).toString('hex');
+
+  const { vpsGeo, displayGeo, isHomeNetwork: hasSocks5 } = await resolveDeployGeo(sshInfo);
+  const initialHy2Region = resolveRegionCode(vpsGeo || displayGeo);
+  let hy2Sni = pickLeastUsedSni(initialHy2Region, (() => {
+    try { return (db.getAllNodes?.() || []).map((n) => n?.hy2_sni).filter(Boolean); } catch (_) { return []; }
+  })());
+  const region = `${displayGeo.emoji} ${displayGeo.cityCN}`;
+  const { name, result } = insertNodeWithGeneratedName(db, (generatedName) => ({
+    name: generatedName, host: sshInfo.host, port, uuid: '00000000-0000-0000-0000-000000000000',
+    protocol: 'hy2', ip_version: 4,
+    hy2_port: port,
+    hy2_obfs: sshInfo.hy2_obfs || null,
+    hy2_sni: hy2Sni,
+    hy2_up_mbps: parseInt(sshInfo.hy2_up_mbps) || 100,
+    hy2_down_mbps: parseInt(sshInfo.hy2_down_mbps) || 100,
+    hy2_stats_secret: statsSecret,
+    ssh_host: sshInfo.host,
+    ssh_port: sshInfo.ssh_port || 22,
+    ssh_user: sshInfo.ssh_user || 'root',
+    ssh_password: sshInfo.ssh_password,
+    ssh_key_path: sshInfo.ssh_key_path,
+    socks5_host: sshInfo.socks5_host || null,
+    socks5_port: parseInt(sshInfo.socks5_port, 10) || 1080,
+    socks5_user: sshInfo.socks5_user || null,
+    socks5_pass: sshInfo.socks5_pass || null,
+    region, remark: '⏳ 部署中...', is_active: 0
+  }), displayGeo, hasSocks5);
+  const nodeId = result.lastInsertRowid;
+
+  db.ensureAllUsersHaveUuid(nodeId);
+
+  const ssh = new NodeSSH();
+  try {
+    const connectOpts = buildSshConnectOpts(sshInfo);
+
+    logger.info({ nodeName: name, host: sshInfo.host }, 'Hy2 部署开始');
+    await ssh.connect(connectOpts);
+    await enableBBR(ssh);
+
+    // 在 VPS 上实测并挑选同地区最快 Hy2 SNI
+    const hy2SniChoice = await selectSniForNode(ssh, vpsGeo || displayGeo, db, 'hy2_sni', name);
+    if (hy2SniChoice.sni && hy2SniChoice.sni !== hy2Sni) {
+      hy2Sni = hy2SniChoice.sni;
+      db.updateNode(nodeId, { hy2_sni: hy2Sni });
+    }
+    logger.info({ nodeId, nodeName: name, hy2Sni, regionCode: hy2SniChoice.regionCode, probed: hy2SniChoice.probed, ttfb: hy2SniChoice.ttfb }, 'Hy2 SNI 已选择');
+
+    // 安装 hysteria + 自签证书（CN 与 hy2_sni 保持一致）
+    const safeHy2Sni = String(hy2Sni || '').trim();
+    if (!isValidFqdn(safeHy2Sni)) {
+      throw new Error(`无效的 Hy2 SNI 域名: ${safeHy2Sni}`);
+    }
+    const installScript = fs.readFileSync(path.join(__dirname, '..', '..', 'templates', 'install-hysteria.sh'), 'utf8').trim();
+    const installResult = await ssh.execCommand(`HY2_SNI='${safeHy2Sni}' bash -s <<'HY2_EOF'\n${installScript}\nHY2_EOF`, { execOptions: { timeout: 180000 } });
+    if (!installResult.stdout.includes('HY2_INSTALL_OK')) {
+      const merged = `${installResult.stderr || ''}\n${installResult.stdout || ''}`.trim().replace(/\s+/g, ' ');
+      const detail = merged ? merged.slice(-400) : 'no output';
+      throw new Error(`hysteria 安装失败(code=${installResult.code ?? 'unknown'}): ${detail}`);
+    }
+
+    // 生成多用户配置
+    const userUuids = db.getNodeAllUserUuids(nodeId);
+    const users = userUuids.length > 0
+      ? userUuids.map(u => ({ password: u.uuid, email: makeEmail(u.user_id, 'hy2') }))
+      : [{ password: crypto.randomBytes(16).toString('base64'), email: 'default@panel' }];
+
+    const config = buildHy2Config(port, users, {
+      statsSecret,
+      obfs: sshInfo.hy2_obfs || null,
+      masqueradeUrl: `https://${hy2Sni}`,
+      upMbps: parseInt(sshInfo.hy2_up_mbps) || 100,
+      downMbps: parseInt(sshInfo.hy2_down_mbps) || 100,
+      socks5Host: sshInfo.socks5_host || null,
+      socks5Port: parseInt(sshInfo.socks5_port) || 1080,
+      socks5User: sshInfo.socks5_user || null,
+      socks5Pass: sshInfo.socks5_pass || null,
+    });
+
+    await ssh.execCommand('mkdir -p /etc/hysteria');
+    await sftpWriteFile(ssh, '/etc/hysteria/config.yaml', config, 0o644);
+
+    // 开放防火墙端口（UDP 是 hy2 的核心）
+    await ssh.execCommand(`
+      iptables -C INPUT -p udp --dport ${port} -j ACCEPT 2>/dev/null || iptables -I INPUT -p udp --dport ${port} -j ACCEPT
+      iptables -C INPUT -p tcp --dport ${port} -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport ${port} -j ACCEPT
+      ip6tables -C INPUT -p udp --dport ${port} -j ACCEPT 2>/dev/null || ip6tables -I INPUT -p udp --dport ${port} -j ACCEPT
+      ip6tables -C INPUT -p tcp --dport ${port} -j ACCEPT 2>/dev/null || ip6tables -I INPUT -p tcp --dport ${port} -j ACCEPT
+      command -v netfilter-persistent &>/dev/null && netfilter-persistent save || true
+    `);
+
+    // 启动 hysteria
+    const startResult = await ssh.execCommand('systemctl enable hysteria-server && systemctl restart hysteria-server && sleep 2 && systemctl is-active --quiet hysteria-server && echo DEPLOY_OK || echo DEPLOY_FAIL');
+
+    if (startResult.stdout.includes('DEPLOY_OK')) {
+      db.updateNode(nodeId, { is_active: 1, remark: '' });
+      db.addAuditLog(sshInfo.triggered_by || null, 'node_deploy_hy2', `Hy2部署成功: ${name} (${sshInfo.host}:${port})`, 'system');
+      logger.info({ nodeId, nodeName: name, host: sshInfo.host, port }, 'Hy2 部署成功');
+      try { notify.deploy(name, true, { protocol: 'Hysteria 2 (UDP)', endpoint: `${sshInfo.host}:${port}`, outbound: sshInfo.socks5_host ? `Socks5 落地 → ${sshInfo.socks5_host}:${parseInt(sshInfo.socks5_port, 10) || 1080}` : '直连（数据中心 IP）', users: users.length, extra: `SNI：${hy2Sni} · 服务端不限速` }); } catch (err) {
+        logger.debug({ err, nodeId, name }, '发送 Hy2 部署成功通知失败，已忽略');
+      }
+
+      // 安装 Agent
+      try { await installAgentOnNode(ssh, nodeId, db); } catch (e) {
+        logger.error({ err: e, nodeId, nodeName: name }, 'Hy2 节点 Agent 安装失败');
+      }
+    } else {
+      const errMsg = (startResult.stderr || startResult.stdout).substring(0, 200);
+      db.updateNode(nodeId, { remark: `❌ 部署失败: ${errMsg}` });
+      db.addAuditLog(sshInfo.triggered_by || null, 'node_deploy_hy2_fail', `Hy2部署失败: ${name} - ${errMsg}`, 'system');
+      logger.error({ nodeId, nodeName: name, error: errMsg }, 'Hy2 部署失败');
+      try { notify.deploy(name, false, errMsg); } catch (err) {
+        logger.debug({ err, nodeId, name }, '发送 Hy2 部署失败通知失败，已忽略');
+      }
+    }
+  } catch (err) {
+    db.updateNode(nodeId, { remark: `❌ ${err.message}` });
+    db.addAuditLog(sshInfo.triggered_by || null, 'node_deploy_hy2_fail', `Hy2部署异常: ${name} - ${err.message}`, 'system');
+    logger.error({ err, nodeId, nodeName: name }, 'Hy2 部署异常');
+    try { notify.deploy(name, false, err.message); } catch (notifyErr) {
+      logger.debug({ err: notifyErr, nodeId, name }, '发送 Hy2 部署异常通知失败，已忽略');
+    }
+  } finally {
+    ssh.dispose();
+  }
+}
+
+// 统一部署同机任意 Xray 协议组合（reality / ws / ss），支持每协议独立 Socks5 落地与自动申请 WS TLS 证书
+async function deployXrayStack(baseSshInfo, specs = {}, db) {
+  const enableReality = Boolean(specs.reality?.enabled);
+  const enableWs = Boolean(specs.ws?.enabled);
+  const enableSs = Boolean(specs.ss?.enabled);
+  if (!enableReality && !enableWs && !enableSs) return;
+  if (typeof db.getDb === 'function') db.getDb();
+
+  const vpsGeo = await detectRegion(baseSshInfo.host);
+  const geoCache = new Map();
+  async function resolveSpecDisplayGeo(spec) {
+    const s5Host = String(spec?.socks5_host || '').trim();
+    if (!s5Host) return { displayGeo: vpsGeo, isHomeNetwork: false };
+    if (geoCache.has(s5Host)) return geoCache.get(s5Host);
+    let displayGeo = vpsGeo;
+    const s5Geo = await detectRegion(s5Host);
+    if (s5Geo.city && s5Geo.city !== 'Unknown' && s5Geo.cityCN !== '未知') displayGeo = s5Geo;
+    const out = { displayGeo, isHomeNetwork: true };
+    geoCache.set(s5Host, out);
+    return out;
+  }
+
+  // 0) 预检所有入参（避免校验失败前已写入半成品 DB 节点行）
+  let validatedWsDomain = '';
+  let validatedWsPath = '';
+  let realityPortPreflight = null;
+  let wsPortPreflight = null;
+  let ssPortPreflight = null;
+  if (enableReality) {
+    realityPortPreflight = parseValidPort(specs.reality.port, 443);
+  }
+  if (enableWs) {
+    validatedWsDomain = String(specs.ws.domain || '').trim();
+    if (!isValidFqdn(validatedWsDomain)) {
+      throw new Error(`无效的 VLESS+WS 域名: ${validatedWsDomain}`);
+    }
+    validatedWsPath = String(specs.ws.ws_path || '').trim();
+    if (!validatedWsPath) validatedWsPath = '/' + crypto.randomBytes(5).toString('hex');
+    if (!validatedWsPath.startsWith('/')) validatedWsPath = '/' + validatedWsPath;
+    wsPortPreflight = parseValidPort(specs.ws.port, enableReality ? 8443 : 443);
+  }
+  if (enableSs) {
+    ssPortPreflight = parseValidPort(specs.ss.port, null);
+  }
+
+  const createdNodes = [];
+  const existingPeerNodes = db.getAllNodes().filter(n =>
+    !n.is_manual &&
+    n.protocol !== 'hy2' &&
+    (n.ssh_host || n.host) === baseSshInfo.host
+  );
+
+  // 1) 创建数据库节点记录
+  if (enableReality) {
+    const s = specs.reality;
+    const { displayGeo, isHomeNetwork } = await resolveSpecDisplayGeo(s);
+    const uuid = uuidv4();
+    const port = realityPortPreflight;
+    const { name, result } = insertNodeWithGeneratedName(db, (generatedName) => ({
+      name: generatedName, host: baseSshInfo.host, port, uuid,
+      protocol: 'vless', network: 'tcp', security: 'none', ip_version: 4,
+      ssh_host: baseSshInfo.host, ssh_port: baseSshInfo.ssh_port || 22,
+      ssh_user: baseSshInfo.ssh_user || 'root', ssh_password: baseSshInfo.ssh_password,
+      ssh_key_path: baseSshInfo.ssh_key_path,
+      socks5_host: s.socks5_host || null,
+      socks5_port: parseInt(s.socks5_port, 10) || 1080,
+      socks5_user: s.socks5_user || null,
+      socks5_pass: s.socks5_pass || null,
+      region: `${displayGeo.emoji} ${displayGeo.cityCN}`, remark: '⏳ 部署中...', is_active: 0,
+    }), displayGeo, isHomeNetwork);
+    const id = result.lastInsertRowid;
+    db.ensureAllUsersHaveUuid(id);
+    createdNodes.push({ kind: 'reality', id, name, uuid, spec: s, port, displayGeo });
+  }
+
+  if (enableWs) {
+    const s = specs.ws;
+    const wsDomain = validatedWsDomain;
+    const wsPath = validatedWsPath;
+    const { displayGeo, isHomeNetwork } = await resolveSpecDisplayGeo(s);
+    const uuid = uuidv4();
+    const preferredPort = wsPortPreflight;
+    const { name, result } = insertNodeWithGeneratedName(db, (generatedName) => ({
+      name: generatedName, host: wsDomain, port: preferredPort, uuid,
+      protocol: 'vless', network: 'ws', security: 'tls', ip_version: 4,
+      ssh_host: baseSshInfo.host, ssh_port: baseSshInfo.ssh_port || 22,
+      ssh_user: baseSshInfo.ssh_user || 'root', ssh_password: baseSshInfo.ssh_password,
+      ssh_key_path: baseSshInfo.ssh_key_path,
+      socks5_host: s.socks5_host || null,
+      socks5_port: parseInt(s.socks5_port, 10) || 1080,
+      socks5_user: s.socks5_user || null,
+      socks5_pass: s.socks5_pass || null,
+      region: `${displayGeo.emoji} ${displayGeo.cityCN}`, remark: '⏳ 部署中...', is_active: 0,
+    }), displayGeo, isHomeNetwork);
+    const id = result.lastInsertRowid;
+    db.updateNode(id, { network: 'ws', security: 'tls', ws_path: wsPath, sni: wsDomain, allow_insecure: 1, host: wsDomain });
+    db.ensureAllUsersHaveUuid(id);
+    createdNodes.push({ kind: 'ws', id, name, uuid, spec: s, port: preferredPort, wsDomain, wsPath, displayGeo });
+  }
+
+  if (enableSs) {
+    const s = specs.ss;
+    const { displayGeo, isHomeNetwork } = await resolveSpecDisplayGeo(s);
+    const port = ssPortPreflight || randomPort(10000, 60000);
+    const ssPassword = crypto.randomBytes(16).toString('base64');
+    const ssMethod = s.ss_method || baseSshInfo.ss_method || 'aes-256-gcm';
+    const { name, result } = insertNodeWithGeneratedName(db, (generatedName) => ({
+      name: generatedName, host: baseSshInfo.host, port,
+      uuid: '00000000-0000-0000-0000-000000000000',
+      protocol: 'ss', ip_version: 6, ss_method: ssMethod, ss_password: ssPassword,
+      ssh_host: baseSshInfo.host, ssh_port: baseSshInfo.ssh_port || 22,
+      ssh_user: baseSshInfo.ssh_user || 'root', ssh_password: baseSshInfo.ssh_password,
+      ssh_key_path: baseSshInfo.ssh_key_path,
+      socks5_host: s.socks5_host || null,
+      socks5_port: parseInt(s.socks5_port, 10) || 1080,
+      socks5_user: s.socks5_user || null,
+      socks5_pass: s.socks5_pass || null,
+      region: `${displayGeo.emoji} ${displayGeo.cityCN}`, remark: '⏳ 部署中...', is_active: 0,
+    }), displayGeo, isHomeNetwork);
+    const id = result.lastInsertRowid;
+    db.ensureAllUsersHaveUuid(id);
+    createdNodes.push({ kind: 'ss', id, name, spec: s, port, ssMethod, ssPassword, displayGeo });
+  }
+
+  const ssh = new NodeSSH();
+  const reservedPorts = new Set(existingPeerNodes.map(n => Number(n.port)));
+  try {
+    await ssh.connect(buildSshConnectOpts(baseSshInfo));
+    await enableBBR(ssh);
+
+    // 2) 安装 Xray（仅执行一次）
+    const installScript = fs.readFileSync(path.join(__dirname, '..', '..', 'templates', 'install-xray.sh'), 'utf8').trim();
+    const installResult = await ssh.execCommand(installScript, { execOptions: { timeout: 300000 } });
+    assertInstallOk(installResult);
+
+    // 3) 逐个协议处理端口、IPv6、Reality 密钥或 WS 证书
+    const portsToOpen = [];
+    for (const entry of createdNodes) {
+      let port = entry.port;
+      if (reservedPorts.has(port)) {
+        port = randomPort(20000, 50000);
+        while (reservedPorts.has(port)) port = randomPort(20000, 50000);
+      }
+      const freePort = await pickAvailablePort(ssh, port, 20000, 50000);
+      if (freePort !== entry.port) {
+        entry.port = freePort;
+        db.updateNode(entry.id, { port: freePort });
+      }
+      reservedPorts.add(entry.port);
+      portsToOpen.push(entry.port);
+
+      if (entry.kind === 'ss') {
+        const ipv6Result = await ssh.execCommand("ip -6 addr show scope global | grep inet6 | head -1 | awk '{print $2}' | cut -d/ -f1");
+        const ipv6Addr = (ipv6Result.stdout || '').trim();
+        if (!ipv6Addr) throw new Error('服务器没有 IPv6 地址，无法部署 Shadowsocks (IPv6)');
+        db.updateNode(entry.id, { host: ipv6Addr });
+      } else if (entry.kind === 'reality') {
+        const keyResult = await ssh.execCommand('xray x25519');
+        const output = `${keyResult.stdout}\n${keyResult.stderr}`;
+        const privMatch = output.match(/Private\s*[Kk]ey:\s*(\S+)/);
+        const pubMatch = output.match(/Public\s*[Kk]ey:\s*(\S+)/) || output.match(/Password\s*(?:\([^)]*\))?:\s*(\S+)/);
+        if (!privMatch || !pubMatch) throw new Error('Reality 密钥生成失败: ' + output.substring(0, 200));
+        const realityPrivateKey = privMatch[1];
+        const realityPublicKey = pubMatch[1];
+        const realityShortId = crypto.randomBytes(4).toString('hex');
+        db.updateNode(entry.id, {
+          security: 'reality',
+          reality_private_key: realityPrivateKey,
+          reality_public_key: realityPublicKey,
+          reality_short_id: realityShortId,
+          sni: 'www.bing.com',
+        });
+      } else if (entry.kind === 'ws') {
+        const certScript = fs.readFileSync(path.join(__dirname, '..', '..', 'templates', 'install-ws-cert.sh'), 'utf8').trim();
+        const certRes = await ssh.execCommand(`WS_DOMAIN='${entry.wsDomain}' bash -s <<'CERT_EOF'\n${certScript}\nCERT_EOF`, { execOptions: { timeout: 240000 } });
+        if (!certRes.stdout.includes('CERT_INSTALL_OK')) {
+          const detail = `${certRes.stderr || ''}\n${certRes.stdout || ''}`.trim().replace(/\s+/g, ' ').slice(-400);
+          throw new Error(`WS 域名证书申请失败 (${entry.wsDomain}): ${detail || 'no output'}`);
+        }
+      }
+    }
+
+    // 4) 合并同机已有 Xray 节点与新建节点，生成统一多入站配置
+    const allGroupNodes = [
+      ...existingPeerNodes.map(n => db.getNodeById(n.id) || n),
+      ...createdNodes.map(entry => db.getNodeById(entry.id)),
+    ].filter(Boolean);
+
+    const items = allGroupNodes.map(n => {
+      const protoKey = getNodeProtoKey(n);
+      const uuids = db.getNodeAllUserUuids(n.id);
+      const clients = protoKey === 'ss'
+        ? uuids.map(u => ({ password: u.uuid, email: makeEmail(u.user_id, 'ss') }))
+        : uuids.map(u => ({ id: u.uuid, level: 0, email: makeEmail(u.user_id, protoKey) }));
+      return { node: n, clients };
+    });
+
+    const configJson = JSON.stringify(buildUnifiedXrayConfig(items), null, 2);
+    await ssh.execCommand('mkdir -p /usr/local/etc/xray');
+    await sftpWriteFile(ssh, '/usr/local/etc/xray/config.json', configJson, 0o644);
+
+    // 5) 开放全部端口
+    const fwLines = portsToOpen.map(p => [
+      `iptables -C INPUT -p tcp --dport ${p} -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport ${p} -j ACCEPT`,
+      `iptables -C INPUT -p udp --dport ${p} -j ACCEPT 2>/dev/null || iptables -I INPUT -p udp --dport ${p} -j ACCEPT`,
+      `ip6tables -C INPUT -p tcp --dport ${p} -j ACCEPT 2>/dev/null || ip6tables -I INPUT -p tcp --dport ${p} -j ACCEPT`,
+      `ip6tables -C INPUT -p udp --dport ${p} -j ACCEPT 2>/dev/null || ip6tables -I INPUT -p udp --dport ${p} -j ACCEPT`,
+    ].join('\n')).join('\n');
+    await ssh.execCommand(`${fwLines}\ncommand -v netfilter-persistent &>/dev/null && netfilter-persistent save || true`);
+
+    const startResult = await ssh.execCommand('systemctl enable xray && systemctl restart xray && sleep 2 && systemctl is-active --quiet xray && echo DEPLOY_OK || echo DEPLOY_FAIL');
+    if (startResult.stdout.includes('DEPLOY_OK')) {
+      for (const entry of createdNodes) {
+        db.updateNode(entry.id, { is_active: 1, remark: '' });
+        const label = entry.kind === 'ws' ? `VLESS+WS (${entry.wsDomain}:${entry.port}${entry.wsPath})` : (entry.kind === 'ss' ? `SS:${entry.port}` : `VLESS Reality:${entry.port}`);
+        const outDesc = entry.spec.socks5_host ? `落地→${entry.spec.socks5_host}` : '直连';
+        db.addAuditLog(baseSshInfo.triggered_by || null, 'node_deploy', `部署成功: ${entry.name} [${label} | ${outDesc}]`, 'system');
+        try {
+          const savedNode = db.getNodeById(entry.id) || {};
+          const outboundText = entry.spec.socks5_host
+            ? `Socks5 落地 → ${entry.spec.socks5_host}:${parseInt(entry.spec.socks5_port, 10) || 1080}`
+            : '直连（数据中心 IP）';
+          const userCount = db.getNodeAllUserUuids(entry.id)?.length ?? null;
+          if (entry.kind === 'ws') {
+            notify.deploy(entry.name, true, {
+              protocol: 'VLESS + WS (TLS / CDN)',
+              endpoint: `${entry.wsDomain}:${entry.port}`,
+              path: entry.wsPath,
+              outbound: outboundText,
+              users: userCount,
+              extra: '证书已自动签发，可在 CF 开启小云朵',
+            });
+          } else if (entry.kind === 'ss') {
+            notify.deploy(entry.name, true, {
+              protocol: 'Shadowsocks (IPv6)',
+              endpoint: `[${savedNode.host || baseSshInfo.host}]:${entry.port}`,
+              outbound: outboundText,
+              users: userCount,
+              extra: `加密：${entry.ssMethod}`,
+            });
+          } else {
+            notify.deploy(entry.name, true, {
+              protocol: 'VLESS Reality (TCP)',
+              endpoint: `${baseSshInfo.host}:${entry.port}`,
+              outbound: outboundText,
+              users: userCount,
+              extra: savedNode.sni ? `SNI：${savedNode.sni}` : undefined,
+            });
+          }
+        } catch (_) {}
+      }
+      if (existingPeerNodes.length === 0 && createdNodes[0]) {
+        try { await installAgentOnNode(ssh, createdNodes[0].id, db); } catch (e) {
+          logger.error({ err: e, nodeId: createdNodes[0].id }, 'Xray 组合部署 Agent 安装失败');
+        }
+      }
+    } else {
+      const errMsg = (startResult.stderr || startResult.stdout).substring(0, 200);
+      for (const entry of createdNodes) {
+        db.updateNode(entry.id, { remark: `❌ 部署失败: ${errMsg}` });
+        db.addAuditLog(baseSshInfo.triggered_by || null, 'node_deploy_fail', `部署失败: ${entry.name} - ${errMsg}`, 'system');
+        try { notify.deploy(entry.name, false, errMsg); } catch (_) {}
+      }
+    }
+  } catch (err) {
+    for (const entry of createdNodes) {
+      db.updateNode(entry.id, { remark: `❌ ${err.message}` });
+      db.addAuditLog(baseSshInfo.triggered_by || null, 'node_deploy_fail', `部署异常: ${entry.name} - ${err.message}`, 'system');
+      try { notify.deploy(entry.name, false, err.message); } catch (_) {}
+    }
+  } finally {
+    ssh.dispose();
+  }
+}
+
+// syncAllNodesConfig 对外暴露去抖版本
+const syncAllNodesConfig = syncAllNodesConfigDebounced;
+module.exports = {
+  deployNode,
+  deploySsNode,
+  deployDualNode,
+  deployHy2Node,
+  deployXrayStack,
+  buildUnifiedXrayConfig,
+  findPeerNodes,
+  getNodeProtoKey,
+  isValidFqdn,
+  parseValidPort,
+  makeEmail,
+  generateNodeName,
+  syncNodeConfig,
+  syncAllNodesConfig,
+};

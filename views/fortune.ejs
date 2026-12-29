@@ -1,0 +1,826 @@
+<%
+const _nonce = typeof nonce !== 'undefined' ? nonce : '';
+const _stats = (typeof fortuneStats !== 'undefined' && fortuneStats) ? fortuneStats : { uniqueUsers: 0, totalDraws: 0, totalBonusBytes: 0 };
+function fmtStatBytes(bytes) {
+  const b = Number(bytes) || 0;
+  if (b <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  const i = Math.min(Math.floor(Math.log(b) / Math.log(1024)), units.length - 1);
+  return (b / Math.pow(1024, i)).toFixed(2) + ' ' + units[i];
+}
+function fmtStatNum(n) {
+  return (Number(n) || 0).toLocaleString('en-US');
+}
+%>
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="csrf-token" content="<%= typeof csrfToken !== 'undefined' ? csrfToken : '' %>">
+<title>仙姑灵签</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=20261225-logo5">
+<link rel="alternate icon" href="/favicon.ico?v=20261225-logo5">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png?v=20261225-logo5">
+<script src="/js/telegram-web-app.js"></script>
+<style nonce="<%= _nonce %>">
+:root {
+  --canvas: linear-gradient(155deg, #f7f4ef 0%, #edeff4 42%, #f5ece0 78%, #eaf0f2 100%);
+  --glass: rgba(255, 255, 255, 0.62);
+  --glass-strong: rgba(255, 255, 255, 0.84);
+  --glass-soft: rgba(255, 255, 255, 0.44);
+  --border: rgba(255, 255, 255, 0.92);
+  --border-subtle: rgba(45, 38, 28, 0.08);
+  --border-gold: rgba(196, 147, 68, 0.28);
+  --rim: inset 0 1px 0 rgba(255, 255, 255, 0.98), inset 0 0 0 0.5px rgba(180, 136, 62, 0.08);
+  --shadow: 0 12px 34px rgba(56, 42, 22, 0.07), 0 2px 6px rgba(56, 42, 22, 0.04);
+  --shadow-lg: 0 26px 68px rgba(72, 50, 20, 0.14), 0 4px 14px rgba(72, 50, 20, 0.06);
+  --text: #1f1c18;
+  --muted: rgba(31, 28, 24, 0.62);
+  --faint: rgba(31, 28, 24, 0.46);
+  --gold-ink: #8a5610;
+  --gold-grad: linear-gradient(135deg, #f6dfa8 0%, #e1b862 52%, #c99238 100%);
+  --gold-soft: linear-gradient(135deg, rgba(255, 248, 227, 0.9), rgba(249, 226, 168, 0.62));
+  --serif: 'Songti SC', 'Noto Serif SC', 'STSong', 'Source Han Serif SC', Georgia, serif;
+  --sans: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+body {
+  font-family: var(--sans);
+  background: var(--canvas);
+  background-attachment: fixed;
+  min-height: 100vh;
+  min-height: 100dvh;
+  color: var(--text);
+  padding: 16px 16px 116px;
+  overflow-x: hidden;
+  position: relative;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 晨曦香槟流光背景 */
+.shrine-bg-grid {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(620px circle at 14% 6%, rgba(255, 255, 255, 0.96), transparent 62%),
+    radial-gradient(540px circle at 86% 14%, rgba(246, 214, 146, 0.38), transparent 58%),
+    radial-gradient(560px circle at 18% 92%, rgba(196, 224, 218, 0.34), transparent 60%),
+    radial-gradient(520px circle at 82% 88%, rgba(247, 216, 188, 0.3), transparent 58%);
+}
+.halo-orb {
+  position: fixed;
+  top: -170px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 600px;
+  height: 600px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 240, 198, 0.62) 0%, rgba(246, 224, 174, 0.22) 45%, transparent 72%);
+  pointer-events: none;
+  z-index: 0;
+  filter: blur(28px);
+  animation: haloBreath 7s ease-in-out infinite;
+}
+@keyframes haloBreath {
+  0%, 100% { transform: translateX(-50%) scale(1); opacity: 0.85; }
+  50% { transform: translateX(-50%) scale(1.07); opacity: 1; }
+}
+
+/* 极轻金尘微粒 */
+.embers {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+  background-image:
+    radial-gradient(2px 2px at 18% 28%, rgba(212, 162, 68, 0.42), transparent),
+    radial-gradient(2px 2px at 78% 22%, rgba(212, 162, 68, 0.36), transparent),
+    radial-gradient(1.5px 1.5px at 32% 68%, rgba(212, 162, 68, 0.34), transparent),
+    radial-gradient(2px 2px at 84% 64%, rgba(212, 162, 68, 0.32), transparent),
+    radial-gradient(1.5px 1.5px at 54% 42%, rgba(255, 255, 255, 0.8), transparent),
+    radial-gradient(1.5px 1.5px at 66% 80%, rgba(212, 162, 68, 0.3), transparent);
+  animation: moteDrift 14s ease-in-out infinite alternate;
+}
+@keyframes moteDrift {
+  0% { transform: translateY(0px); opacity: 0.65; }
+  100% { transform: translateY(-14px); opacity: 1; }
+}
+
+.wrap-col {
+  position: relative;
+  z-index: 1;
+  max-width: 620px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+/* 顶部导航与印徽 */
+.head {
+  text-align: center;
+  margin-bottom: 18px;
+}
+.head-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+.back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text);
+  text-decoration: none;
+  background: var(--glass-strong);
+  backdrop-filter: blur(22px) saturate(185%);
+  -webkit-backdrop-filter: blur(22px) saturate(185%);
+  border: 1px solid var(--border);
+  box-shadow: 0 6px 18px rgba(56, 42, 22, 0.08), var(--rim);
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+.back-btn:hover { background: #fff; transform: translateY(-1px); }
+.head-tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.6px;
+  color: var(--gold-ink);
+  background: var(--gold-soft);
+  border: 1px solid var(--border-gold);
+  padding: 5px 13px;
+  border-radius: 999px;
+  box-shadow: 0 4px 12px rgba(180, 128, 36, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+.crest-svg {
+  width: 78px;
+  height: 44px;
+  margin: 0 auto 8px;
+  display: block;
+}
+.head h1 {
+  font-family: var(--serif);
+  font-size: 2.05rem;
+  font-weight: 700;
+  letter-spacing: 8px;
+  padding-left: 8px;
+  background: linear-gradient(135deg, #2d2112 0%, #6d4714 55%, #2d2112 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  margin-bottom: 8px;
+}
+.head .sub {
+  font-size: 0.8rem;
+  color: var(--muted);
+  line-height: 1.6;
+  max-width: 460px;
+  margin: 0 auto;
+}
+
+/* 香槟珍珠毛玻璃卡片 */
+.plaque-card {
+  position: relative;
+  background: var(--glass);
+  backdrop-filter: blur(30px) saturate(190%);
+  -webkit-backdrop-filter: blur(30px) saturate(190%);
+  border: 1px solid var(--border);
+  border-radius: 26px;
+  box-shadow: var(--shadow), var(--rim);
+}
+.corner-ornament { display: none; }
+
+/* 累计统计条 */
+.kpi-plaque {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px;
+  margin-bottom: 12px;
+}
+.kpi-item {
+  background: var(--glass-soft);
+  border: 1px solid var(--border-subtle);
+  border-radius: 17px;
+  padding: 13px 10px;
+  text-align: center;
+}
+.kpi-label {
+  font-size: 0.68rem;
+  color: var(--faint);
+  margin-bottom: 5px;
+  white-space: nowrap;
+}
+.kpi-val {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: -0.02em;
+}
+
+/* 个人状态条 */
+.bar {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 12px;
+  margin-bottom: 14px;
+}
+.bar-cell {
+  background: var(--glass-soft);
+  border: 1px solid var(--border-subtle);
+  border-radius: 15px;
+  padding: 10px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.bar-k { font-size: 0.7rem; color: var(--faint); }
+.bar-v {
+  font-size: 0.87rem;
+  font-weight: 700;
+  color: var(--text);
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 主舞台卡片 */
+.stage { margin-bottom: 14px; }
+.shrine-card {
+  padding: 28px 22px 24px;
+  text-align: center;
+  overflow: hidden;
+}
+
+/* 未绑定 / 未达标 */
+.unbound-icon { width: 58px; height: 58px; margin: 0 auto 14px; display: block; }
+.unbound-title {
+  font-family: var(--serif);
+  font-size: 1.2rem;
+  font-weight: 700;
+  letter-spacing: 1px;
+  color: var(--text);
+  margin-bottom: 8px;
+}
+.unbound-desc {
+  font-size: 0.84rem;
+  color: var(--muted);
+  line-height: 1.75;
+  margin-bottom: 18px;
+}
+.unbound-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 11px 26px;
+  border-radius: 999px;
+  background: var(--gold-grad);
+  color: #3d2506;
+  font-size: 0.86rem;
+  font-weight: 700;
+  text-decoration: none;
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  box-shadow: 0 8px 22px rgba(180, 128, 36, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  transition: transform 0.14s ease, filter 0.15s ease;
+}
+.unbound-btn:hover { transform: translateY(-1px); filter: brightness(1.03); }
+
+/* 签到资格进度条 */
+.elig-box {
+  background: var(--glass-soft);
+  border: 1px solid var(--border-subtle);
+  border-radius: 18px;
+  padding: 15px 17px;
+  margin: 0 auto 18px;
+  max-width: 420px;
+  text-align: left;
+  display: grid;
+  gap: 13px;
+}
+.elig-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.elig-head b { color: var(--text); font-family: var(--mono); }
+.elig-track {
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(45, 38, 28, 0.08);
+  overflow: hidden;
+}
+.elig-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #d4a24c, #f0cf85);
+  transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.elig-fill.done {
+  background: linear-gradient(90deg, #3c8c72, #70c1a5);
+}
+
+/* 仪式感签筒互动舞台 */
+.altar-stage {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  padding: 14px 0 22px;
+}
+.altar-ring {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 244px;
+  height: 244px;
+  margin-left: -122px;
+  margin-top: -122px;
+  border-radius: 50%;
+  border: 1px dashed rgba(196, 147, 68, 0.34);
+  pointer-events: none;
+  animation: slowSpin 38s linear infinite;
+}
+.altar-ring::after {
+  content: '';
+  position: absolute;
+  inset: 14px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  background: radial-gradient(circle, rgba(255, 245, 214, 0.44) 0%, rgba(255, 255, 255, 0) 68%);
+}
+@keyframes slowSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.cylinder-wrap {
+  position: relative;
+  z-index: 1;
+  cursor: pointer;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 20px 34px 16px;
+  border-radius: 30px;
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.78), rgba(252, 245, 229, 0.62));
+  border: 1px solid rgba(255, 255, 255, 0.96);
+  box-shadow: 0 18px 42px rgba(120, 86, 30, 0.12), inset 0 1.5px 0 #fff;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.24s ease;
+}
+.cylinder-wrap:hover {
+  transform: translateY(-4px);
+  box-shadow: 0 24px 52px rgba(146, 102, 30, 0.18), 0 0 26px rgba(246, 214, 146, 0.35), inset 0 1.5px 0 #fff;
+}
+.cylinder-svg { width: 132px; height: 146px; display: block; filter: drop-shadow(0 12px 18px rgba(92, 62, 18, 0.16)); }
+.cylinder-wrap.shaking .cylinder-svg {
+  animation: shakeCyl 0.14s ease-in-out infinite alternate;
+}
+@keyframes shakeCyl {
+  from { transform: rotate(-8deg) translateY(-3px); }
+  to { transform: rotate(8deg) translateY(2px); }
+}
+.cylinder-hint {
+  font-family: var(--serif);
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--gold-ink);
+  letter-spacing: 3px;
+  padding-left: 3px;
+}
+
+/* 三品吉签概率卡 */
+.tier-caption {
+  font-size: 0.74rem;
+  color: var(--faint);
+  letter-spacing: 0.4px;
+  margin-bottom: 10px;
+}
+.tier-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.tier-item {
+  border-radius: 18px;
+  padding: 13px 12px;
+  text-align: left;
+  border: 1px solid transparent;
+  box-shadow: 0 6px 18px rgba(56, 42, 22, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  transition: transform 0.18s ease;
+}
+.tier-item:hover { transform: translateY(-2px); }
+.tier-item.t-ss {
+  background: linear-gradient(145deg, rgba(255, 248, 224, 0.92), rgba(249, 224, 152, 0.65));
+  border-color: rgba(196, 140, 44, 0.32);
+  color: #7c4a0a;
+}
+.tier-item.t-s {
+  background: linear-gradient(145deg, rgba(255, 242, 244, 0.92), rgba(250, 214, 222, 0.64));
+  border-color: rgba(190, 62, 92, 0.22);
+  color: #8f1d38;
+}
+.tier-item.t-a {
+  background: linear-gradient(145deg, rgba(235, 248, 243, 0.92), rgba(204, 236, 224, 0.64));
+  border-color: rgba(62, 132, 108, 0.24);
+  color: #1f5c47;
+}
+.t-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+.t-prob {
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.62);
+}
+.t-desc { font-size: 0.75rem; opacity: 0.92; font-weight: 600; }
+
+/* 灵签结果玉笺卷轴 */
+.scroll-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.scroll-rod {
+  width: 90%;
+  height: 11px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #9a6820, #e8c26b, #fff1c2, #e8c26b, #9a6820);
+  box-shadow: 0 4px 12px rgba(138, 86, 16, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+.scroll-card {
+  position: relative;
+  width: 100%;
+  background: linear-gradient(165deg, rgba(255, 253, 248, 0.92), rgba(250, 244, 232, 0.86));
+  backdrop-filter: blur(36px) saturate(200%);
+  -webkit-backdrop-filter: blur(36px) saturate(200%);
+  border: 1px solid rgba(255, 255, 255, 0.98);
+  border-radius: 28px;
+  padding: 32px 24px 26px;
+  margin: -4px 0;
+  text-align: center;
+  overflow: hidden;
+  box-shadow: var(--shadow-lg), inset 0 1.5px 0 #fff;
+}
+.scroll-badge {
+  display: inline-block;
+  padding: 6px 18px;
+  border-radius: 999px;
+  font-size: 0.9rem;
+  font-weight: 700;
+  letter-spacing: 1px;
+  background: var(--gold-soft);
+  border: 1px solid var(--border-gold);
+  color: var(--gold-ink);
+  margin-bottom: 14px;
+  box-shadow: 0 4px 14px rgba(180, 128, 36, 0.14), inset 0 1px 0 #fff;
+}
+.scroll-title {
+  font-family: var(--serif);
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: 4px;
+  padding-left: 4px;
+  margin-bottom: 18px;
+}
+.scroll-poem-box {
+  position: relative;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.72), rgba(247, 239, 222, 0.56));
+  border: 1px solid rgba(196, 147, 68, 0.2);
+  border-radius: 20px;
+  padding: 24px 20px;
+  margin-bottom: 18px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+.scroll-poem {
+  font-family: var(--serif);
+  font-size: 1.06rem;
+  line-height: 2.15;
+  color: #2b2114;
+  white-space: pre-line;
+  letter-spacing: 1px;
+}
+.vermilion-seal {
+  position: absolute;
+  right: 14px;
+  bottom: 12px;
+  width: 50px;
+  height: 50px;
+  opacity: 0.82;
+  transform: rotate(-8deg);
+}
+.scroll-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.scroll-stats > div {
+  background: rgba(255, 255, 255, 0.62);
+  border: 1px solid var(--border-subtle);
+  border-radius: 13px;
+  padding: 10px 11px;
+}
+.scroll-note {
+  font-size: 0.76rem;
+  color: var(--faint);
+  letter-spacing: 0.3px;
+}
+
+/* 底部悬浮香槟玻璃操作胶囊 */
+.actbar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(14px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  width: calc(100% - 28px);
+  max-width: 480px;
+  z-index: 20;
+  padding: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.68);
+  backdrop-filter: blur(26px) saturate(190%);
+  -webkit-backdrop-filter: blur(26px) saturate(190%);
+  border: 1px solid rgba(255, 255, 255, 0.94);
+  box-shadow: 0 14px 36px rgba(72, 50, 20, 0.16), var(--rim);
+  display: flex;
+  justify-content: center;
+}
+.btn {
+  width: 100%;
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  border-radius: 999px;
+  padding: 12px 22px;
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: #3d2506;
+  background: var(--gold-grad);
+  cursor: pointer;
+  letter-spacing: 0.8px;
+  box-shadow: 0 6px 20px rgba(180, 128, 36, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.82);
+  transition: transform 0.14s ease, filter 0.16s ease, opacity 0.15s ease;
+}
+.btn:hover:not(:disabled) { filter: brightness(1.03); transform: translateY(-0.5px); }
+.btn:active:not(:disabled) { transform: scale(0.98); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; box-shadow: none; }
+
+.hidden { display: none !important; }
+
+#toast {
+  position: fixed;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-8px);
+  background: rgba(255, 253, 248, 0.94);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  color: var(--text);
+  padding: 10px 20px;
+  border-radius: 999px;
+  border: 1px solid var(--border-gold);
+  font-size: 0.84rem;
+  font-weight: 600;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.22s ease, transform 0.22s ease;
+  z-index: 99;
+  max-width: 90vw;
+  text-align: center;
+  box-shadow: 0 12px 28px rgba(72, 50, 20, 0.16), inset 0 1px 0 #fff;
+}
+#toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+@media (max-width: 480px) {
+  .head h1 { font-size: 1.65rem; letter-spacing: 5px; padding-left: 5px; }
+  .kpi-val { font-size: 0.88rem; }
+  .bar { grid-template-columns: 1fr; gap: 6px; padding: 10px; }
+  .bar-cell { flex-direction: row; justify-content: space-between; align-items: center; }
+  .tier-grid { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<div class="shrine-bg-grid" aria-hidden="true"></div>
+<div class="halo-orb" aria-hidden="true"></div>
+<div class="embers" aria-hidden="true"></div>
+
+<header class="wrap-col head">
+  <div class="head-nav">
+    <a id="btnBackPanel" href="/" class="back-btn">← 返回面板</a>
+    <span class="head-tag">丙午清祈 · 月度灵签</span>
+  </div>
+
+  <svg class="crest-svg" viewBox="0 0 88 48" fill="none" aria-hidden="true">
+    <path d="M12 31C19 31 23 25 29 25C34 25 38 29 44 29C50 29 54 25 59 25C65 25 69 31 76 31" stroke="#b9832c" stroke-width="1.4" stroke-linecap="round" stroke-opacity="0.5"/>
+    <path d="M44 5C49 12 51 19 44 26C37 19 39 12 44 5Z" fill="url(#crestGold)"/>
+    <path d="M29 23C34 15 39 14 44 24C49 14 54 15 59 23C54 29 34 29 29 23Z" fill="rgba(246,214,146,0.42)" stroke="#b9832c" stroke-width="1.2" stroke-opacity="0.6"/>
+    <circle cx="44" cy="18" r="2.2" fill="#fff8e3"/>
+    <ellipse cx="44" cy="38" rx="18" ry="3.2" fill="rgba(201,146,56,0.16)" stroke="#b9832c" stroke-width="1.1" stroke-opacity="0.45"/>
+    <defs>
+      <linearGradient id="crestGold" x1="44" y1="5" x2="44" y2="26" gradientUnits="userSpaceOnUse">
+        <stop stop-color="#fff4cc"/>
+        <stop offset="0.55" stop-color="#e3b659"/>
+        <stop offset="1" stop-color="#b8761c"/>
+      </linearGradient>
+    </defs>
+  </svg>
+
+  <h1>仙姑灵签</h1>
+  <div class="sub">朔望相逢，月限一签 · 上月 TG 签到满 15 天可启筒，获赠 300 / 500 / 1000 GB 祝福流量</div>
+</header>
+
+<section class="wrap-col plaque-card kpi-plaque" aria-label="活动参与统计">
+  <div class="kpi-item">
+    <div class="kpi-label">累计参与人数</div>
+    <div id="statUniqueUsers" class="kpi-val"><%= fmtStatNum(_stats.uniqueUsers) %> 人</div>
+  </div>
+  <div class="kpi-item">
+    <div class="kpi-label">累计求签次数</div>
+    <div id="statTotalDraws" class="kpi-val"><%= fmtStatNum(_stats.totalDraws) %> 次</div>
+  </div>
+  <div class="kpi-item">
+    <div class="kpi-label">累计赠送额外流量</div>
+    <div id="statTotalBonus" class="kpi-val"><%= fmtStatBytes(_stats.totalBonusBytes) %></div>
+  </div>
+</section>
+
+<section class="wrap-col plaque-card bar">
+  <div class="bar-cell">
+    <span class="bar-k">祈福月份</span>
+    <span id="curMonth" class="bar-v">-</span>
+  </div>
+  <div class="bar-cell">
+    <span class="bar-k">当前剩余流量</span>
+    <span id="curRemaining" class="bar-v">加载中...</span>
+  </div>
+  <div class="bar-cell">
+    <span class="bar-k">上月TG签到（满15天解锁）</span>
+    <span id="curEligibility" class="bar-v">-</span>
+  </div>
+  <div class="bar-cell">
+    <span class="bar-k">本月求签状态</span>
+    <span id="curStatus" class="bar-v">-</span>
+  </div>
+</section>
+
+<main class="wrap-col stage">
+  <div id="stageUnbound" class="plaque-card shrine-card hidden">
+    <svg class="unbound-icon" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+      <circle cx="32" cy="32" r="28" fill="rgba(246,214,146,0.34)" stroke="#b9832c" stroke-width="1.8" stroke-opacity="0.55"/>
+      <path d="M32 18V36" stroke="#8a5610" stroke-width="3" stroke-linecap="round"/>
+      <circle cx="32" cy="45" r="2.4" fill="#8a5610"/>
+    </svg>
+    <h3 class="unbound-title">尚未绑定 Telegram</h3>
+    <p class="unbound-desc">
+      绑定后方可启筒祈福，<br>签到记录与 Telegram 机器人实时同步。
+    </p>
+    <a href="/" class="unbound-btn">前往面板绑定</a>
+  </div>
+
+  <div id="stageIneligible" class="plaque-card shrine-card hidden">
+    <svg class="unbound-icon" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+      <circle cx="32" cy="32" r="28" fill="rgba(246,214,146,0.34)" stroke="#b9832c" stroke-width="1.8" stroke-opacity="0.55"/>
+      <rect x="21" y="29" width="22" height="17" rx="4" stroke="#8a5610" stroke-width="2.2"/>
+      <path d="M25 29V24C25 20.1 28.1 17 32 17C35.9 17 39 20.1 39 24V29" stroke="#8a5610" stroke-width="2.2" stroke-linecap="round"/>
+      <circle cx="32" cy="37.5" r="2" fill="#8a5610"/>
+    </svg>
+    <h3 class="unbound-title">本月签缘尚未开启</h3>
+    <p class="unbound-desc">
+      需<strong>上月在 TG 机器人累计签到满 15 天</strong>，<br>方能解锁本月灵签礼遇。
+    </p>
+    <div class="elig-box">
+      <div class="elig-row">
+        <div class="elig-head"><span id="eligPrevLabel">上月 TG 签到天数</span><b id="eligPrevText">0 / 15 天</b></div>
+        <div class="elig-track"><div id="eligPrevBar" class="elig-fill" style="width:0%"></div></div>
+      </div>
+      <div class="elig-row">
+        <div class="elig-head"><span id="eligCurLabel">本月 TG 累计签到</span><b id="eligCurText">0 / 15 天</b></div>
+        <div class="elig-track"><div id="eligCurBar" class="elig-fill" style="width:0%"></div></div>
+      </div>
+    </div>
+    <p class="unbound-desc">本月在 TG 机器人每日签到积满 15 天，次月 1 日即可启筒问吉。</p>
+    <a href="/" class="unbound-btn">返回面板签到</a>
+  </div>
+
+  <div id="stageDraw" class="plaque-card shrine-card hidden">
+    <div class="altar-stage">
+      <div class="altar-ring" aria-hidden="true"></div>
+      <div id="cylinderBox" class="cylinder-wrap" title="轻叩签筒">
+        <svg class="cylinder-svg" viewBox="0 0 128 142" fill="none" aria-hidden="true">
+          <g>
+            <rect x="43" y="20" width="5.8" height="38" rx="2.8" transform="rotate(-14 43 20)" fill="#f2d694" stroke="#a67222" stroke-width="0.9"/>
+            <rect x="52.5" y="15" width="5.8" height="40" rx="2.8" transform="rotate(-6 52.5 15)" fill="#fae4ab" stroke="#a67222" stroke-width="0.9"/>
+            <g class="fortune-stick-hero">
+              <rect x="61" y="7" width="6.8" height="48" rx="3.2" fill="#fff7e2" stroke="#a67222" stroke-width="1"/>
+              <rect x="61" y="7" width="6.8" height="11" rx="2.4" fill="#c0394b"/>
+              <circle cx="64.4" cy="24" r="1.4" fill="#d49b3e"/>
+            </g>
+            <rect x="70.5" y="15" width="5.8" height="40" rx="2.8" transform="rotate(7 70.5 15)" fill="#fae4ab" stroke="#a67222" stroke-width="0.9"/>
+            <rect x="79.5" y="21" width="5.8" height="36" rx="2.8" transform="rotate(15 79.5 21)" fill="#ebd08c" stroke="#a67222" stroke-width="0.9"/>
+          </g>
+          <!-- 签筒口（温润白玉香槟金） -->
+          <ellipse cx="64" cy="48" rx="28" ry="8" fill="#5e4321" stroke="url(#goldRim)" stroke-width="2"/>
+          <!-- 筒身（象牙白瓷 + 香槟金双箍） -->
+          <path d="M36 48 L39.5 113 C39.5 120 88.5 120 88.5 113 L92 48 C92 55 36 55 36 48 Z" fill="url(#ivoryBody)" stroke="url(#goldRim)" stroke-width="1.5"/>
+          <path d="M37.5 64 C49 70 79 70 90.5 64" stroke="url(#goldRim)" stroke-width="2.2"/>
+          <path d="M39 100 C50 105.5 78 105.5 89 100" stroke="url(#goldRim)" stroke-width="2"/>
+          <!-- 菱形金印 -->
+          <polygon points="64,71 77,83 64,95 51,83" fill="url(#sealDark)" stroke="#f6dfa8" stroke-width="1.4"/>
+          <text x="64" y="86.8" text-anchor="middle" fill="#fff3cc" font-size="10.2" font-weight="bold" font-family="serif">灵签</text>
+          <!-- 底座与红穗 -->
+          <ellipse cx="64" cy="116" rx="25" ry="6" fill="#ebe0cb" stroke="url(#goldRim)" stroke-width="1.2"/>
+          <line x1="64" y1="122" x2="64" y2="136" stroke="#c0394b" stroke-width="2.6" stroke-linecap="round"/>
+          <circle cx="64" cy="121.5" r="2.9" fill="#f3c969" stroke="#9a6820" stroke-width="0.7"/>
+          <defs>
+            <linearGradient id="ivoryBody" x1="36" y1="48" x2="92" y2="118" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#fffdf8"/>
+              <stop offset="38%" stop-color="#f3eadb"/>
+              <stop offset="78%" stop-color="#e4d5bc"/>
+              <stop offset="100%" stop-color="#d4bf9d"/>
+            </linearGradient>
+            <linearGradient id="goldRim" x1="36" y1="48" x2="92" y2="112" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#c99238"/>
+              <stop offset="50%" stop-color="#f8e3ab"/>
+              <stop offset="100%" stop-color="#a87020"/>
+            </linearGradient>
+            <linearGradient id="sealDark" x1="51" y1="71" x2="77" y2="95" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#7c2832"/>
+              <stop offset="100%" stop-color="#4e1820"/>
+            </linearGradient>
+          </defs>
+        </svg>
+        <div class="cylinder-hint">轻叩签筒 · 静心问吉</div>
+      </div>
+    </div>
+
+    <div class="tier-caption">三品吉签 · 礼遇即刻入账（上月 TG 签到满 15 天解锁）</div>
+    <div class="tier-grid">
+      <div class="tier-item t-ss">
+        <div class="t-head"><span class="t-name">🏮 上上签</span><span class="t-prob">10%</span></div>
+        <div class="t-desc">直接赠送 1000 GB</div>
+      </div>
+      <div class="tier-item t-s">
+        <div class="t-head"><span class="t-name">🌸 上吉签</span><span class="t-prob">30%</span></div>
+        <div class="t-desc">直接赠送 500 GB</div>
+      </div>
+      <div class="tier-item t-a">
+        <div class="t-head"><span class="t-name">🎋 中吉签</span><span class="t-prob">60%</span></div>
+        <div class="t-desc">直接赠送 300 GB</div>
+      </div>
+    </div>
+  </div>
+
+  <div id="stageResultWrap" class="scroll-wrap hidden">
+    <div class="scroll-rod" aria-hidden="true"></div>
+    <div id="stageResult" class="scroll-card" data-tier="ss">
+      <div id="resBadge" class="scroll-badge">🏮 上上签</div>
+      <div id="resTitle" class="scroll-title">「天降横财」</div>
+      <div class="scroll-poem-box">
+        <div id="resPoem" class="scroll-poem"></div>
+        <svg class="vermilion-seal" viewBox="0 0 60 60" fill="none" aria-hidden="true">
+          <rect x="4" y="4" width="52" height="52" rx="7" stroke="#be123c" stroke-width="2.6" fill="rgba(190,18,60,0.07)"/>
+          <rect x="8.5" y="8.5" width="43" height="43" rx="4" stroke="#be123c" stroke-width="0.9"/>
+          <text x="30" y="27" text-anchor="middle" fill="#be123c" font-size="14" font-weight="bold" font-family="serif">仙姑</text>
+          <text x="30" y="45" text-anchor="middle" fill="#be123c" font-size="14" font-weight="bold" font-family="serif">赐福</text>
+        </svg>
+      </div>
+      <div id="resStats" class="scroll-stats"></div>
+      <div id="resNote" class="scroll-note">每月 1 日 00:00 焕新签缘，愿下月依旧顺遂</div>
+    </div>
+    <div class="scroll-rod" aria-hidden="true"></div>
+  </div>
+</main>
+
+<div id="actBar" class="actbar hidden">
+  <button id="btnDraw" class="btn">轻启灵签（本月限 1 次）</button>
+</div>
+
+<div id="toast"></div>
+
+<script src="/js/fortune.js"></script>
+</body>
+</html>

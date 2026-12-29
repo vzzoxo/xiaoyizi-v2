@@ -1,0 +1,936 @@
+<%- include('partials/head', { title: '节点面板' }) %>
+
+  <%
+    const _usedRaw = (traffic.total_up || 0) + (traffic.total_down || 0);
+    const _billed = traffic.billed_total != null ? traffic.billed_total : _usedRaw;
+    const _isInfinite = trafficLimit < 0;
+    const _remainingBytes = _isInfinite ? -1 : Math.max(0, trafficLimit - _billed);
+    const _remainPct = _isInfinite ? 100 : (trafficLimit > 0 ? Math.max(0, Math.min(100, Math.round((_remainingBytes / trafficLimit) * 100))) : 0);
+    const _usedPct = _isInfinite ? 0 : Math.max(0, Math.min(100, 100 - _remainPct));
+    const _ringR = 42;
+    const _ringC = 2 * Math.PI * _ringR;
+    const _ringOffset = _ringC * (1 - _remainPct / 100);
+    const _launchDate = new Date('2026-03-10T00:00:00+09:00');
+    const _runDays = Math.floor((Date.now() - _launchDate.getTime()) / 86400000);
+    const _daysLeft = expiresAt ? Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 86400000) : null;
+    const _displayName = user.name || user.username || 'U';
+    const _avatarChar = String(_displayName).trim().charAt(0).toUpperCase() || 'U';
+    const _uptimeBars = [86, 92, 90, 96, 98, 95, 99, 97, 94, 98, 100, 96, 99, 98, 95, 99, 100, 97, 98, 99, 100, 98, 99, 100];
+  %>
+
+  <!-- 悬浮胶囊顶栏（Vision Pearl · 02 Bento） -->
+  <div class="vp-topbar">
+    <nav class="vp-topbar-inner">
+      <a href="/" class="vp-brand">
+        <img src="/favicon.svg?v=20261225-logo5" alt="Logo" class="vp-brand-logo-img">
+        <span class="hidden sm:inline">小姨子的诱惑</span>
+        <% if (userGroup && userGroup.badge) { %>
+          <span class="vp-badge vp-badge-neutral"><%= userGroup.badge %> <%= userGroup.name %></span>
+        <% } %>
+      </a>
+
+      <div class="vp-segmented">
+        <a href="/" class="active">总览</a>
+        <a href="/monitor">状态</a>
+        <a href="/shop">商品</a>
+        <a href="/settings">设置</a>
+      </div>
+
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <% if (tgBotEnabled) { %>
+          <% if (tgBound) { %>
+            <a href="/settings#tg" class="vp-badge vp-badge-info hidden sm:inline-flex" title="Telegram 已绑定 · 点击管理或换绑" style="text-decoration:none">
+              <svg style="width:13px;height:13px" viewBox="0 0 24 24" fill="#0284c7"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1.41 14.59L6 12l1.41-1.41L10.59 13.76l6-6L18 9.17l-7.41 7.42z"/></svg>
+              <span>TG 已绑</span>
+            </a>
+          <% } %>
+        <% } %>
+        <% if (user.is_admin) { %>
+          <a href="/admin" class="vp-btn vp-btn-sm vp-btn-primary">管理后台</a>
+        <% } %>
+        <form method="POST" action="/auth/logout" style="display:inline;margin:0">
+          <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+          <button type="submit" class="vp-btn vp-btn-sm">退出</button>
+        </form>
+      </div>
+    </nav>
+  </div>
+
+  <main class="vp-shell">
+    <% if (tgBotEnabled && !tgBound) { %>
+    <div id="tg-bind-banner" class="vp-card" style="padding:18px 22px;border-color:rgba(3,105,161,0.28);background:linear-gradient(135deg,rgba(255,255,255,0.72),rgba(224,242,254,0.62))">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:14px;min-width:0">
+          <svg style="width:36px;height:36px;flex-shrink:0" viewBox="0 0 24 24" fill="#0284c7"><path d="M11.944 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0h-.056zm4.962 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.479.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z"/></svg>
+          <div>
+            <% if (trafficLimit === 0) { %>
+            <div style="color:#1d1d1f;font-size:15px;font-weight:700;line-height:1.4">🎁 体验流量已耗尽（或二次注册），绑定 Telegram 立即激活 <span style="color:#b45309"><%= tgBindGiftLabel %></span> 流量</div>
+            <% } else { %>
+            <div style="color:#1d1d1f;font-size:15px;font-weight:700;line-height:1.4">🎁 体验流量已生效！绑定 Telegram 再到账 <span style="color:#b45309"><%= tgBindGiftLabel %></span> 流量</div>
+            <% } %>
+            <div style="color:var(--vp-text-muted);font-size:12.5px;margin-top:3px">每日签到随机领 1-5 GB 流量 + 1-3 袋肥料 · 商品页兑换种子/邀请码 · 注册后 7 天内未绑定将自动删除账号</div>
+          </div>
+        </div>
+        <button type="button" id="btn-tg-bind-banner" class="vp-btn vp-btn-primary" style="padding:10px 22px">立即绑定</button>
+      </div>
+    </div>
+    <% } %>
+
+    <!-- 3 行完整 Bento 空间布局（已移除单个节点对用户可见） -->
+    <div class="vp-bento-grid">
+
+      <!-- 第 1 行左 (7)：流量资产主卡 -->
+      <section class="vp-card vp-card-hero vp-col-7" style="display:flex;flex-direction:column;justify-content:space-between;gap:18px">
+        <div class="vp-hero-top">
+          <div style="min-width:0">
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+              <span style="font-size:13px;color:var(--vp-text-muted);font-weight:500">
+                <%= expiresAt ? '剩余可用流量 / 到期' : '剩余可用流量' %>
+              </span>
+              <span class="vp-badge vp-badge-neutral vp-mono">服务已运行 <%= _runDays %> 天</span>
+            </div>
+            <div id="remaining-traffic" class="vp-mono vp-hero-traffic">
+              <%= _isInfinite ? '∞' : formatBytes(_remainingBytes) %>
+              <% if (expiresAt) { %>
+                <span style="font-size:14px;font-weight:600;color:<%= _daysLeft <= 3 ? '#be123c' : 'var(--vp-text-faint)' %>;margin-left:4px">· <%= _daysLeft > 0 ? _daysLeft + '天' : '已过期' %></span>
+              <% } %>
+            </div>
+            <div style="font-size:12.5px;color:var(--vp-text-faint);margin-top:6px">
+              总配额 <span class="vp-mono"><%= _isInfinite ? '无限流量' : formatBytes(trafficLimit) %></span>
+              · <span class="vp-mono"><%= userGroupLabel %></span>
+            </div>
+          </div>
+
+          <div class="vp-ring-wrap" aria-label="剩余流量占比">
+            <svg viewBox="0 0 100 100">
+              <circle cx="50" cy="50" r="<%= _ringR %>" fill="none" stroke="rgba(29,29,31,0.08)" stroke-width="7.5"/>
+              <circle cx="50" cy="50" r="<%= _ringR %>" fill="none" stroke="#1d1d1f" stroke-width="7.5" stroke-linecap="round" stroke-dasharray="<%= _ringC.toFixed(2) %>" stroke-dashoffset="<%= _ringOffset.toFixed(2) %>"/>
+            </svg>
+            <div class="vp-ring-label">
+              <span class="vp-mono" style="font-size:24px"><%= _isInfinite ? '∞' : (_remainPct + '%') %></span>
+              <small style="font-size:10px;color:var(--vp-text-faint);font-weight:500">剩余占比</small>
+            </div>
+          </div>
+        </div>
+
+        <div class="vp-progress-track">
+          <div class="vp-progress-fill" style="width:<%= _usedPct %>%"></div>
+        </div>
+
+        <div class="vp-panel-mini-stats">
+          <div class="vp-bento-mini-stat" title="最近 3 分钟内在当前可用节点产生有效流量的去重在线用户数">
+            <small>当前在线用户</small>
+            <strong id="online-count"><%= typeof initialOnlineCount !== 'undefined' ? initialOnlineCount : 0 %> 人</strong>
+          </div>
+          <div class="vp-bento-mini-stat">
+            <small>我的已用流量</small>
+            <strong id="used-traffic"><%= formatBytes(_usedRaw) %></strong>
+          </div>
+          <div class="vp-bento-mini-stat">
+            <small>全站累计流量</small>
+            <strong id="global-traffic"><%= formatBytes((globalTraffic.total_up || 0) + (globalTraffic.total_down || 0)) %></strong>
+          </div>
+        </div>
+
+        <% const _checkedInToday = typeof checkedInToday !== 'undefined' && !!checkedInToday; %>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+          <% if (_checkedInToday) { %>
+            <button type="button" id="btn-web-checkin" class="vp-btn" disabled style="width:100%;padding:10px 18px;display:inline-flex;align-items:center;justify-content:center;gap:6px;opacity:0.65;cursor:not-allowed;background:rgba(29,29,31,0.06);color:var(--vp-text-faint);border-color:rgba(29,29,31,0.08)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 12.2l2.3 2.3 4.7-4.8"/></svg><span>今日已签到</span></button>
+          <% } else { %>
+            <button type="button" id="btn-web-checkin" class="vp-btn vp-btn-primary" style="width:100%;padding:10px 18px;display:inline-flex;align-items:center;justify-content:center;gap:6px"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="16.5" rx="3.5"/><path d="M16 2.5v4M8 2.5v4M3 9.5h18"/><path d="M9.2 15l1.9 1.9 3.8-3.8"/></svg><span>每日签到</span></button>
+          <% } %>
+        </div>
+      </section>
+
+      <!-- 第 1 行右 (5)：个人订阅分发卡 -->
+      <section class="vp-card vp-card-hero vp-col-5" style="display:flex;flex-direction:column;justify-content:space-between;gap:16px">
+        <div>
+          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:12px;flex-wrap:wrap">
+            <div>
+              <h2 style="margin:0;font-size:16px;font-weight:700;letter-spacing:-0.015em;color:#1d1d1f">一键订阅导入</h2>
+              <p style="margin:3px 0 0;font-size:12px;color:var(--vp-text-faint)">自动适配客户端并下发最优调度线路</p>
+            </div>
+            <span class="vp-badge vp-badge-ok"><span class="vp-pulse"></span> 自动调度</span>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <% if (subVisibleVless) { %>
+            <div>
+              <div style="font-size:11px;color:var(--vp-text-muted);margin-bottom:4px;font-weight:500">IPv4 订阅（VLESS）</div>
+              <div class="vp-sub-row">
+                <input type="text" readonly value="<%= subUrl %>" id="sub-link" class="vp-sub-input">
+                <button type="button" id="btn-copy-sub" class="vp-btn vp-btn-primary vp-btn-sm">复制</button>
+                <button type="button" id="btn-show-sub-qr" class="vp-btn vp-btn-sm">扫码</button>
+              </div>
+            </div>
+            <% } %>
+            <% if (subVisibleSs) { %>
+            <div>
+              <div style="font-size:11px;color:var(--vp-text-muted);margin-bottom:4px;font-weight:500">IPv6 订阅（Shadowsocks）</div>
+              <div class="vp-sub-row">
+                <input type="text" readonly value="<%= subUrl6 %>" id="sub6-link" class="vp-sub-input">
+                <button type="button" id="btn-copy-sub6" class="vp-btn vp-btn-primary vp-btn-sm">复制</button>
+                <button type="button" id="btn-show-sub6-qr" class="vp-btn vp-btn-sm">扫码</button>
+              </div>
+            </div>
+            <% } %>
+            <% if (subVisibleHy2) { %>
+            <div>
+              <div style="font-size:11px;color:var(--vp-text-muted);margin-bottom:4px;font-weight:500">Hy2 订阅（Hysteria 2）</div>
+              <div class="vp-sub-row">
+                <input type="text" readonly value="<%= subHy2Url %>" id="subhy2-link" class="vp-sub-input">
+                <button type="button" id="btn-copy-subhy2" class="vp-btn vp-btn-primary vp-btn-sm">复制</button>
+                <button type="button" id="btn-show-subhy2-qr" class="vp-btn vp-btn-sm">扫码</button>
+              </div>
+            </div>
+            <% } %>
+            <% if (subVisibleVless && subVisibleHy2) { %>
+            <div>
+              <div style="font-size:11px;color:var(--vp-text-muted);margin-bottom:4px;font-weight:500">组合订阅（VLESS + Hy2）</div>
+              <div class="vp-sub-row">
+                <input type="text" readonly value="<%= subAllUrl %>" id="suball-link" class="vp-sub-input">
+                <button type="button" id="btn-copy-suball" class="vp-btn vp-btn-primary vp-btn-sm">复制</button>
+                <button type="button" id="btn-show-suball-qr" class="vp-btn vp-btn-sm">扫码</button>
+              </div>
+            </div>
+            <% } %>
+          </div>
+        </div>
+
+        <div style="padding-top:12px;border-top:1px solid var(--vp-border-subtle);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <div style="font-size:11.5px;color:var(--vp-text-faint);line-height:1.5">
+            UUID：<span id="uuid-reset-countdown" style="color:#1d1d1f;font-weight:600">计算中...</span> (<%= uuidResetLabel %>)
+            · 订阅：<span id="sub-reset-countdown" style="color:#1d1d1f;font-weight:600">计算中...</span> (<%= subResetLabel %>)
+          </div>
+          <button type="button" id="btn-reset-sub" class="vp-btn vp-btn-danger vp-btn-sm">重置订阅</button>
+        </div>
+      </section>
+
+      <!-- 第 2 行左 (5)：全网服务状态（聚合展示，不暴露单节点） -->
+      <section class="vp-card vp-col-5 vp-desktop-only" style="display:flex;flex-direction:column;justify-content:space-between">
+        <div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
+            <div>
+              <h2 style="margin:0;font-size:15px;font-weight:600;color:#1d1d1f">全网服务状态</h2>
+              <p style="margin:2px 0 0;font-size:12px;color:var(--vp-text-faint)">仅展示聚合运行状况，自动调度最优线路</p>
+            </div>
+            <span class="vp-badge vp-badge-ok vp-mono">运行正常</span>
+          </div>
+          <div class="vp-health-bars" aria-hidden="true">
+            <% _uptimeBars.forEach(function(v) { %>
+              <i style="height:<%= Math.round(v * 0.34) %>px" class="<%= v >= 98 ? 'hi' : 'mid' %>"></i>
+            <% }); %>
+          </div>
+          <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--vp-text-faint);margin-top:6px" class="vp-mono">
+            <span>24 小时前</span><span>12 小时前</span><span>实时监测中</span>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-top:16px;padding-top:12px;border-top:1px solid var(--vp-border-subtle)">
+          <span style="font-size:12px;color:var(--vp-text-faint)">无需手动切换节点，更新订阅即生效</span>
+          <a href="/monitor" class="vp-btn vp-btn-ghost vp-btn-sm">探针监控 →</a>
+        </div>
+      </section>
+
+      <!-- 第 2 行中 (4)：系统公告卡 -->
+      <section class="vp-card vp-col-4 vp-desktop-only" style="display:flex;flex-direction:column;justify-content:space-between">
+        <div>
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+            <h2 style="margin:0;font-size:15px;font-weight:600;color:#1d1d1f">系统公告</h2>
+            <span class="vp-badge vp-badge-neutral">通知</span>
+          </div>
+          <% if (announcement) { %>
+            <div class="vp-sub-surface" style="padding:12px 14px;font-size:13px;line-height:1.65;color:var(--vp-text-2);margin-bottom:10px;white-space:pre-line">
+              <%= announcement %>
+            </div>
+          <% } else { %>
+            <div class="vp-sub-surface" style="padding:12px 14px;font-size:13px;line-height:1.65;color:var(--vp-text-muted);margin-bottom:10px">
+              当前服务运行平稳，订阅链接已启用动态线路调度优化，更新订阅即可同步最新可用配置。
+            </div>
+          <% } %>
+          <div style="font-size:12px;color:var(--vp-text-faint);line-height:1.6">
+            安全提示：请勿将个人订阅链接公开分享，若怀疑泄露请点击右上角「重置订阅」。
+          </div>
+        </div>
+      </section>
+
+      <!-- 第 2 行右 (3)：账户与安全摘要 -->
+      <section class="vp-card vp-col-3 vp-desktop-only" style="display:flex;flex-direction:column;justify-content:space-between">
+        <div>
+          <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px">
+            <div class="vp-avatar"><%= _avatarChar %></div>
+            <div style="min-width:0">
+              <strong style="display:block;font-size:14.5px;color:#1d1d1f;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><%= _displayName %></strong>
+              <span style="font-size:12px;color:var(--vp-text-faint)"><%= userGroupLabel %></span>
+            </div>
+          </div>
+          <div style="display:grid;gap:8px;margin-bottom:14px">
+            <div class="vp-kv-row">
+              <span style="color:var(--vp-text-faint)">Telegram</span>
+              <% if (tgBound) { %>
+                <span class="vp-badge vp-badge-info">已绑定</span>
+              <% } else { %>
+                <span class="vp-badge vp-badge-warn">未绑定</span>
+              <% } %>
+            </div>
+            <div class="vp-kv-row">
+              <span style="color:var(--vp-text-faint)">凭据周期</span>
+              <strong class="vp-mono" style="font-size:12px"><%= uuidResetLabel %></strong>
+            </div>
+            <div class="vp-kv-row">
+              <span style="color:var(--vp-text-faint)">订阅周期</span>
+              <strong class="vp-mono" style="font-size:12px"><%= subResetLabel %></strong>
+            </div>
+          </div>
+        </div>
+        <a href="/settings" class="vp-btn vp-btn-sm" style="width:100%">账户与安全设置 →</a>
+      </section>
+
+      <!-- 第 3 行 (4 + 4 + 4)：快捷服务磁贴（邀请码已迁至 /shop，仙姑灵签已关闭并替换为工单支持） -->
+      <a href="/tickets" class="vp-action-tile vp-col-4 vp-desktop-only">
+        <div style="display:flex;justify-content:space-between;align-items:center;width:100%">
+          <span class="vp-tile-icon" style="width:40px;height:40px;border-radius:13px;background:linear-gradient(145deg,rgba(240,249,255,0.96),rgba(224,242,254,0.72));border:1px solid rgba(2,132,199,0.18);color:#0369a1;box-shadow:0 6px 14px rgba(2,132,199,0.09),inset 0 1px 0 rgba(255,255,255,0.95)">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+              <path d="M8.5 11.5h7"/>
+              <path d="M8.5 14.5h4.5"/>
+            </svg>
+          </span>
+          <span style="color:var(--vp-text-faint)">→</span>
+        </div>
+        <strong style="font-size:14.5px">工单支持</strong>
+        <small style="font-size:12.5px;color:var(--vp-text-muted);line-height:1.5">提交连接故障或账号咨询，管理员回复将通过 Telegram 实时通知。</small>
+      </a>
+
+      <a href="/farm-game" class="vp-action-tile vp-col-4 vp-desktop-only">
+        <div style="display:flex;justify-content:space-between;align-items:center;width:100%">
+          <span class="vp-tile-icon" style="width:40px;height:40px;border-radius:13px;background:linear-gradient(145deg,rgba(236,253,245,0.96),rgba(209,250,229,0.72));border:1px solid rgba(5,150,105,0.18);color:#047857;box-shadow:0 6px 14px rgba(5,150,105,0.10),inset 0 1px 0 rgba(255,255,255,0.95)">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 21V11"/>
+              <path d="M12 13C12 8.2 8.5 5 3.5 5c0 5 3 8.5 8.5 8"/>
+              <path d="M12 11c0-4.2 3.2-7 8.5-7 0 4.5-3.2 7.5-8.5 7"/>
+              <path d="M7.5 21h9"/>
+            </svg>
+          </span>
+          <span style="color:var(--vp-text-faint)">→</span>
+        </div>
+        <strong style="font-size:14.5px">开心农场</strong>
+        <small style="font-size:12.5px;color:var(--vp-text-muted);line-height:1.5">前往「商品」用流量兑换青莲或宝莲种子，播种成熟收获更多流量。</small>
+      </a>
+
+      <a href="/shop" class="vp-action-tile vp-col-4 vp-desktop-only">
+        <div style="display:flex;justify-content:space-between;align-items:center;width:100%">
+          <span class="vp-tile-icon" style="width:40px;height:40px;border-radius:13px;background:linear-gradient(145deg,rgba(255,251,235,0.96),rgba(254,243,199,0.72));border:1px solid rgba(217,119,6,0.18);color:#b45309;box-shadow:0 6px 14px rgba(217,119,6,0.09),inset 0 1px 0 rgba(255,255,255,0.95)">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6 7h12l1.2 12.2a2 2 0 0 1-2 2.2H6.8a2 2 0 0 1-2-2.2L6 7z"/>
+              <path d="M9 7a3 3 0 0 1 6 0"/>
+              <path d="M9.5 12h5"/>
+            </svg>
+          </span>
+          <span style="color:var(--vp-text-faint)">→</span>
+        </div>
+        <strong style="font-size:14.5px">流量商品兑换</strong>
+        <small style="font-size:12.5px;color:var(--vp-text-muted);line-height:1.5">使用可用流量兑换农场种子、邀请码及更多即将上线的虚拟商品。</small>
+      </a>
+
+    </div>
+  </main>
+
+  <!-- 重置订阅确认弹窗 -->
+  <div id="reset-confirm-modal" class="fixed inset-0 z-50 hidden items-center justify-center backdrop-blur-sm" style="background:rgba(15,23,42,0.28)">
+    <div class="vp-modal-card rounded-3xl p-6 max-w-sm" style="width:92%">
+      <h3 style="margin:0 0 8px;font-size:16px;font-weight:700;color:#1d1d1f">⚠️ 重置订阅链接与节点凭据</h3>
+      <p style="margin:0 0 18px;font-size:13px;line-height:1.65;color:var(--vp-text-muted)">重置后，旧的订阅链接和所有设备上的现有配置将立即失效，需要重新复制导入新链接。每天仅可重置一次，确定继续吗？</p>
+      <div style="display:flex;gap:10px;justify-content:flex-end">
+        <button type="button" id="reset-cancel" class="vp-btn vp-btn-sm">取消</button>
+        <button type="button" id="reset-confirm" class="vp-btn vp-btn-danger vp-btn-sm">确定重置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 二维码弹窗 -->
+  <div id="sub-qr-modal" class="fixed inset-0 z-50 hidden items-center justify-center backdrop-blur-sm" style="background:rgba(15,23,42,0.28)">
+    <div class="vp-modal-card rounded-3xl p-6 max-w-sm" style="width:92%">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
+        <h3 style="margin:0;font-size:16px;font-weight:700;color:#1d1d1f">📱 扫码添加订阅</h3>
+        <button type="button" id="btn-hide-sub-qr" class="vp-btn vp-btn-ghost vp-btn-sm">✕</button>
+      </div>
+      <p style="margin:0 0 14px;font-size:12.5px;color:var(--vp-text-muted)">用手机客户端扫码即可导入当前账号订阅链接</p>
+      <div style="background:#fff;border-radius:18px;padding:12px;margin:0 auto 12px;width:fit-content;border:1px solid var(--vp-border-subtle)">
+        <img id="sub-qr-img" alt="订阅二维码" style="width:210px;height:210px;display:block" />
+      </div>
+      <p id="sub-qr-text" class="vp-mono select-all" style="font-size:11px;color:var(--vp-text-faint);word-break:break-all;margin:0"></p>
+    </div>
+  </div>
+
+  <!-- 网页签到弹窗（Vision Pearl 奖励卡片） -->
+  <style nonce="<%= nonce %>">
+    #web-checkin-modal {
+      position: fixed !important;
+      top: 0 !important;
+      right: 0 !important;
+      bottom: 0 !important;
+      left: 0 !important;
+      inset: 0 !important;
+      z-index: 9999 !important;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      background: rgba(15, 23, 42, 0.34);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+    }
+    #web-checkin-modal.is-open { display: flex !important; }
+    @keyframes wcmPopIn {
+      0% { opacity: 0; transform: translateY(10px) scale(0.95); }
+      100% { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .wcm-card {
+      position: relative;
+      width: 100%;
+      max-width: 348px;
+      border-radius: 26px;
+      padding: 24px 20px 18px;
+      background:
+        radial-gradient(120% 60% at 50% 0%, rgba(167, 243, 208, 0.34) 0%, rgba(255, 255, 255, 0) 70%),
+        rgba(255, 255, 255, 0.94);
+      backdrop-filter: blur(18px) saturate(145%);
+      -webkit-backdrop-filter: blur(18px) saturate(145%);
+      border: 1px solid rgba(255, 255, 255, 0.96);
+      box-shadow: 0 24px 56px rgba(15, 23, 42, 0.18), 0 4px 14px rgba(15, 23, 42, 0.06), inset 0 1px 0 #fff;
+      text-align: center;
+      animation: wcmPopIn 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .wcm-card.tone-info {
+      background:
+        radial-gradient(120% 60% at 50% 0%, rgba(186, 230, 253, 0.38) 0%, rgba(255, 255, 255, 0) 70%),
+        rgba(255, 255, 255, 0.94);
+    }
+    .wcm-card.tone-warn {
+      background:
+        radial-gradient(120% 60% at 50% 0%, rgba(254, 243, 199, 0.5) 0%, rgba(255, 255, 255, 0) 70%),
+        rgba(255, 255, 255, 0.94);
+    }
+    .wcm-close {
+      position: absolute;
+      top: 14px;
+      right: 14px;
+      width: 28px;
+      height: 28px;
+      border-radius: 999px;
+      border: 1px solid rgba(29, 29, 31, 0.08);
+      background: rgba(255, 255, 255, 0.78);
+      color: var(--vp-text-faint);
+      font-size: 13px;
+      line-height: 1;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 0.14s ease, color 0.14s ease;
+    }
+    .wcm-close:hover { background: #fff; color: #1d1d1f; }
+    .wcm-emblem {
+      width: 56px;
+      height: 56px;
+      margin: 2px auto 12px;
+      border-radius: 18px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: linear-gradient(145deg, #34d399, #059669);
+      color: #fff;
+      box-shadow: 0 10px 22px rgba(5, 150, 105, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+    }
+    .wcm-card.tone-info .wcm-emblem {
+      background: linear-gradient(145deg, #38bdf8, #0284c7);
+      box-shadow: 0 10px 22px rgba(2, 132, 199, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+    }
+    .wcm-card.tone-warn .wcm-emblem {
+      background: linear-gradient(145deg, #fbbf24, #d97706);
+      box-shadow: 0 10px 22px rgba(217, 119, 6, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+    }
+    .wcm-title {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 800;
+      color: #1d1d1f;
+      letter-spacing: -0.02em;
+    }
+    .wcm-subtitle {
+      margin: 4px 0 0;
+      font-size: 12.5px;
+      color: var(--vp-text-muted);
+      line-height: 1.5;
+    }
+    .wcm-rewards {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 16px;
+    }
+    .wcm-reward-tile {
+      border-radius: 18px;
+      padding: 13px 10px 11px;
+      border: 1px solid rgba(255, 255, 255, 0.95);
+      box-shadow: 0 6px 16px rgba(15, 23, 42, 0.05), inset 0 1px 0 #fff;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+    }
+    .wcm-reward-tile.traffic {
+      background: linear-gradient(160deg, rgba(236, 253, 245, 0.95), rgba(209, 250, 229, 0.65));
+    }
+    .wcm-reward-tile.fert {
+      background: linear-gradient(160deg, rgba(240, 249, 255, 0.96), rgba(224, 242, 254, 0.68));
+    }
+    .wcm-reward-icon {
+      width: 30px;
+      height: 30px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.88);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 2px;
+      box-shadow: 0 3px 8px rgba(15, 23, 42, 0.06);
+    }
+    .wcm-reward-icon img {
+      width: 24px;
+      height: 24px;
+      object-fit: contain;
+      display: block;
+    }
+    .wcm-reward-val {
+      font-family: var(--vp-font-mono, ui-monospace, SFMono-Regular, monospace);
+      font-size: 20px;
+      font-weight: 800;
+      color: #065f46;
+      line-height: 1.15;
+      font-variant-numeric: tabular-nums;
+    }
+    .wcm-reward-tile.fert .wcm-reward-val { color: #075985; }
+    .wcm-reward-lbl {
+      font-size: 11px;
+      font-weight: 600;
+      color: rgba(29, 29, 31, 0.56);
+      line-height: 1.25;
+    }
+    .wcm-stats {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0;
+      margin-top: 12px;
+      padding: 10px 8px;
+      border-radius: 16px;
+      background: rgba(29, 29, 31, 0.038);
+      border: 1px solid rgba(29, 29, 31, 0.05);
+    }
+    .wcm-stat {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+    }
+    .wcm-stat + .wcm-stat { border-left: 1px solid rgba(29, 29, 31, 0.08); }
+    .wcm-stat-k { font-size: 11px; color: var(--vp-text-faint); font-weight: 500; }
+    .wcm-stat-v {
+      font-size: 14px;
+      font-weight: 700;
+      color: #1d1d1f;
+      font-variant-numeric: tabular-nums;
+    }
+    .wcm-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      margin-top: 10px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--vp-text-muted);
+      background: rgba(29, 29, 31, 0.045);
+      border: 1px solid rgba(29, 29, 31, 0.06);
+    }
+    .wcm-pill.upgrade {
+      color: #92400e;
+      background: rgba(254, 243, 199, 0.92);
+      border-color: rgba(217, 119, 6, 0.24);
+    }
+    .wcm-plain {
+      margin-top: 12px;
+      font-size: 13px;
+      line-height: 1.65;
+      color: var(--vp-text-2);
+    }
+    .wcm-actions {
+      display: flex;
+      gap: 8px;
+      margin-top: 18px;
+    }
+    .wcm-actions > * {
+      flex: 1 1 0;
+      justify-content: center;
+      text-align: center;
+      text-decoration: none;
+      padding: 10px 14px !important;
+      border-radius: 999px !important;
+      font-size: 13.5px !important;
+      font-weight: 600 !important;
+    }
+    .wcm-btn-farm {
+      background: linear-gradient(135deg, #4b947f, #2f6c5a);
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      box-shadow: 0 6px 16px rgba(47, 108, 90, 0.22);
+    }
+    .wcm-btn-farm:hover { filter: brightness(1.04); }
+  </style>
+  <div id="web-checkin-modal" class="fixed inset-0" style="position:fixed;inset:0;z-index:9999;display:none" role="dialog" aria-modal="true" aria-labelledby="web-checkin-title">
+    <div id="wcm-card" class="wcm-card">
+      <button type="button" id="btn-hide-web-checkin" class="wcm-close" aria-label="关闭">✕</button>
+      <div id="wcm-emblem" class="wcm-emblem" aria-hidden="true"></div>
+      <h3 id="web-checkin-title" class="wcm-title">每日签到</h3>
+      <p id="web-checkin-subtitle" class="wcm-subtitle"></p>
+      <div id="web-checkin-body"></div>
+      <div id="web-checkin-actions" class="wcm-actions">
+        <a id="btn-checkin-farm" href="/farm-game" class="hidden wcm-btn-farm">去农场施肥</a>
+        <button type="button" id="btn-checkin-bind-tg" class="hidden vp-btn vp-btn-primary">立即绑定 TG</button>
+        <button type="button" id="btn-checkin-close" class="vp-btn vp-btn-primary">知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <script nonce="<%= nonce %>">
+    function copySubLink() {
+      navigator.clipboard.writeText(document.getElementById('sub-link').value).then(() => toast('✅ 订阅链接已复制'));
+    }
+    function showSubQr() {
+      const link = document.getElementById('sub-link').value;
+      const modal = document.getElementById('sub-qr-modal');
+      document.getElementById('sub-qr-text').textContent = link;
+      document.getElementById('sub-qr-img').src = '/sub-qr?t=' + Date.now();
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    }
+    function hideSubQr() {
+      const modal = document.getElementById('sub-qr-modal');
+      modal.classList.remove('flex');
+      modal.classList.add('hidden');
+    }
+    function esc(s) {
+      if (s == null) return '';
+      return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+    }
+
+    function bindQrBtn(btnId, inputId, qrPath) {
+      const btn = document.getElementById(btnId);
+      if (!btn) return;
+      btn.addEventListener('click', () => {
+        const link = document.getElementById(inputId).value;
+        const modal = document.getElementById('sub-qr-modal');
+        document.getElementById('sub-qr-text').textContent = link;
+        document.getElementById('sub-qr-img').src = qrPath + '?t=' + Date.now();
+        modal.classList.remove('hidden'); modal.classList.add('flex');
+      });
+    }
+    document.getElementById('btn-copy-sub')?.addEventListener('click', copySubLink);
+    document.getElementById('btn-show-sub-qr')?.addEventListener('click', showSubQr);
+    document.getElementById('btn-copy-sub6')?.addEventListener('click', () => navigator.clipboard.writeText(document.getElementById('sub6-link').value).then(() => toast('✅ IPv6 订阅链接已复制')));
+    bindQrBtn('btn-show-sub6-qr', 'sub6-link', '/sub6-qr');
+    document.getElementById('btn-copy-subhy2')?.addEventListener('click', () => navigator.clipboard.writeText(document.getElementById('subhy2-link').value).then(() => toast('✅ Hy2 订阅链接已复制')));
+    bindQrBtn('btn-show-subhy2-qr', 'subhy2-link', '/subhy2-qr');
+    document.getElementById('btn-copy-suball')?.addEventListener('click', () => navigator.clipboard.writeText(document.getElementById('suball-link').value).then(() => toast('✅ 组合订阅链接已复制')));
+    bindQrBtn('btn-show-suball-qr', 'suball-link', '/suball-qr');
+    document.getElementById('btn-hide-sub-qr')?.addEventListener('click', hideSubQr);
+    const subQrModal = document.getElementById('sub-qr-modal');
+    if (subQrModal) subQrModal.addEventListener('click', (e) => { if (e.target === subQrModal) hideSubQr(); });
+
+    function fmtBytes(b) {
+      if (b <= 0) return '0 B';
+      const u = ['B','KB','MB','GB','TB'];
+      const i = Math.min(Math.floor(Math.log(b) / Math.log(1024)), u.length - 1);
+      return (b / Math.pow(1024, i)).toFixed(i > 0 ? 2 : 0) + ' ' + u[i];
+    }
+
+    function applyPanelSummary(payload) {
+      const d = payload?.stats || {};
+      const el = document.getElementById('online-count');
+      if (el) el.textContent = (d.online || 0) + ' 人';
+      const gt = document.getElementById('global-traffic');
+      if (gt) gt.textContent = fmtBytes((d.globalUp || 0) + (d.globalDown || 0));
+      const ut = document.getElementById('used-traffic');
+      if (ut) ut.textContent = fmtBytes(d.totalUsed || 0);
+      const rt = document.getElementById('remaining-traffic');
+      if (rt) {
+        const expirySpan = rt.querySelector('span');
+        const txt = d.remaining < 0 ? '∞' : fmtBytes(d.remaining);
+        if (expirySpan) rt.childNodes[0].textContent = txt + ' ';
+        else rt.textContent = txt;
+      }
+    }
+
+    function refreshPanelSummary() {
+      if (document.hidden) return;
+      fetch('/api/panel-summary', { cache: 'no-store' }).then(r => r.json()).then(applyPanelSummary).catch(() => {});
+    }
+    refreshPanelSummary();
+    setInterval(refreshPanelSummary, 10000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) refreshPanelSummary();
+    });
+
+    const btnResetSub = document.getElementById('btn-reset-sub');
+    function hideResetModal() {
+      const m = document.getElementById('reset-confirm-modal');
+      if (m) { m.classList.remove('flex'); m.classList.add('hidden'); }
+    }
+    async function doResetSub() {
+      hideResetModal();
+      if (!btnResetSub) return;
+      btnResetSub.disabled = true;
+      const oldText = btnResetSub.textContent;
+      btnResetSub.textContent = '重置中...';
+      try {
+        const res = await fetch('/api/reset-subscription', { method: 'POST', headers: { 'X-CSRF-Token': '<%= typeof csrfToken !== "undefined" ? csrfToken : "" %>' } });
+        const d = await res.json();
+        if (d.ok) {
+          toast('✅ 已重置，正在刷新新链接...', 2000);
+          setTimeout(() => location.reload(), 1200);
+        } else {
+          toast(d.error || '重置失败', 3000, 'error');
+          btnResetSub.disabled = false; btnResetSub.textContent = oldText;
+        }
+      } catch (e) {
+        toast('网络错误，请重试', 3000, 'error');
+        btnResetSub.disabled = false; btnResetSub.textContent = oldText;
+      }
+    }
+    if (btnResetSub) btnResetSub.addEventListener('click', () => {
+      const m = document.getElementById('reset-confirm-modal');
+      if (m) { m.classList.remove('hidden'); m.classList.add('flex'); }
+    });
+    document.getElementById('reset-cancel')?.addEventListener('click', hideResetModal);
+    document.getElementById('reset-confirm')?.addEventListener('click', doResetSub);
+    const _resetModal = document.getElementById('reset-confirm-modal');
+    if (_resetModal) _resetModal.addEventListener('click', (e) => { if (e.target === _resetModal) hideResetModal(); });
+
+    async function bindTelegram() {
+      const res = await fetch('/api/tg-bind-token', { method: 'POST', headers: { 'X-CSRF-Token': '<%= typeof csrfToken !== "undefined" ? csrfToken : "" %>' } });
+      const d = await res.json();
+      if (d.ok && d.url) window.location.href = d.url;
+      else toast(d.error || '获取绑定链接失败', 2500, 'error');
+    }
+    document.getElementById('btn-tg-bind-banner')?.addEventListener('click', bindTelegram);
+
+    const checkinModal = document.getElementById('web-checkin-modal');
+    const WCM_ICONS = {
+      ok: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>',
+      info: '<svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="4"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="M9 15l2 2 4-4"/></svg>',
+      warn: '<svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg>',
+      traffic: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#059669" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z"/></svg>',
+    };
+    function hideWebCheckinModal() {
+      if (!checkinModal) return;
+      checkinModal.classList.remove('is-open');
+      checkinModal.style.display = 'none';
+    }
+    function openWebCheckinCard(opts) {
+      if (!checkinModal) return;
+      const card = document.getElementById('wcm-card');
+      const emblem = document.getElementById('wcm-emblem');
+      const titleEl = document.getElementById('web-checkin-title');
+      const subEl = document.getElementById('web-checkin-subtitle');
+      const bodyEl = document.getElementById('web-checkin-body');
+      const farmBtn = document.getElementById('btn-checkin-farm');
+      const bindBtn = document.getElementById('btn-checkin-bind-tg');
+      const closeBtn = document.getElementById('btn-checkin-close');
+
+      const tone = opts.tone || 'ok';
+      if (card) card.className = 'wcm-card' + (tone === 'ok' ? '' : ' tone-' + tone);
+      if (emblem) emblem.innerHTML = WCM_ICONS[tone] || WCM_ICONS.ok;
+      if (titleEl) titleEl.textContent = opts.title || '每日签到';
+      if (subEl) {
+        subEl.textContent = opts.subtitle || '';
+        subEl.style.display = opts.subtitle ? '' : 'none';
+      }
+      if (bodyEl) bodyEl.innerHTML = opts.html || '';
+
+      if (farmBtn) farmBtn.classList.toggle('hidden', !opts.showFarmBtn);
+      if (bindBtn) bindBtn.classList.toggle('hidden', !opts.showBindBtn);
+      if (closeBtn) {
+        closeBtn.textContent = opts.closeLabel || '知道了';
+        closeBtn.className = (opts.showBindBtn || opts.showFarmBtn) ? 'vp-btn' : 'vp-btn vp-btn-primary';
+      }
+      const fertIcon = document.getElementById('wcm-fert-img');
+      if (fertIcon) {
+        fertIcon.addEventListener('error', function () {
+          const sp = document.createElement('span');
+          sp.textContent = '🧪';
+          sp.style.fontSize = '16px';
+          fertIcon.replaceWith(sp);
+        }, { once: true });
+      }
+      checkinModal.classList.add('is-open');
+      checkinModal.style.display = 'flex';
+    }
+    function buildCheckinStatsHtml(streak, totalCheckins) {
+      return '<div class="wcm-stats">'
+        + '<div class="wcm-stat"><span class="wcm-stat-k">连续签到</span><span class="wcm-stat-v">' + esc(streak ?? 0) + ' 天</span></div>'
+        + '<div class="wcm-stat"><span class="wcm-stat-k">累计签到</span><span class="wcm-stat-v">' + esc(totalCheckins ?? 0) + ' 天</span></div>'
+        + '</div>';
+    }
+    document.getElementById('btn-hide-web-checkin')?.addEventListener('click', hideWebCheckinModal);
+    document.getElementById('btn-checkin-close')?.addEventListener('click', hideWebCheckinModal);
+    document.getElementById('btn-checkin-bind-tg')?.addEventListener('click', () => { hideWebCheckinModal(); bindTelegram(); });
+    if (checkinModal) checkinModal.addEventListener('click', (e) => { if (e.target === checkinModal) hideWebCheckinModal(); });
+
+    const btnWebCheckin = document.getElementById('btn-web-checkin');
+    const CHECKIN_BTN_DONE_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 12.2l2.3 2.3 4.7-4.8"/></svg>';
+    function markWebCheckinDone() {
+      if (!btnWebCheckin) return;
+      btnWebCheckin.disabled = true;
+      btnWebCheckin.className = 'vp-btn';
+      btnWebCheckin.innerHTML = CHECKIN_BTN_DONE_ICON + '<span>今日已签到</span>';
+      btnWebCheckin.style.display = 'inline-flex';
+      btnWebCheckin.style.alignItems = 'center';
+      btnWebCheckin.style.justifyContent = 'center';
+      btnWebCheckin.style.gap = '6px';
+      btnWebCheckin.style.opacity = '0.65';
+      btnWebCheckin.style.cursor = 'not-allowed';
+      btnWebCheckin.style.background = 'rgba(29,29,31,0.06)';
+      btnWebCheckin.style.color = 'var(--vp-text-faint)';
+      btnWebCheckin.style.borderColor = 'rgba(29,29,31,0.08)';
+    }
+    if (btnWebCheckin) {
+      btnWebCheckin.addEventListener('click', async () => {
+        if (btnWebCheckin.disabled) return;
+        const origHtml = btnWebCheckin.innerHTML;
+        let markedDone = false;
+        btnWebCheckin.disabled = true;
+        btnWebCheckin.textContent = '签到中...';
+        try {
+          const res = await fetch('/farm/api/checkin', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-CSRF-Token': '<%= typeof csrfToken !== "undefined" ? csrfToken : "" %>',
+            },
+            body: '{}',
+          });
+          const d = await res.json();
+          if (!d.ok) {
+            if (d.unboundTg) {
+              openWebCheckinCard({
+                tone: 'warn',
+                title: '尚未绑定 Telegram',
+                subtitle: '绑定后即可同步参与每日签到',
+                html: '<div class="wcm-plain">每日签到可随机领取 <strong>1–5 GB 流量</strong> 与 <strong>1–3 袋农场肥料</strong>，并累计提升会员等级。</div>',
+                showBindBtn: true,
+                closeLabel: '稍后再说',
+              });
+            } else {
+              toast(d.error || '签到失败', 2500, 'error');
+            }
+            return;
+          }
+          const c = d.checkin || {};
+          if (c.alreadyCheckedIn) {
+            markedDone = true;
+            markWebCheckinDone();
+            openWebCheckinCard({
+              tone: 'info',
+              title: '今日已签到',
+              subtitle: '明天再来随机领取 1–5 GB 流量与 1–3 袋肥料',
+              html: buildCheckinStatsHtml(c.streak, c.totalCheckins),
+              closeLabel: '知道了',
+            });
+          } else {
+            markedDone = true;
+            markWebCheckinDone();
+            const trafficVal = c.infinite ? '无限' : ('+' + esc(c.grantedGb ?? 0) + ' GB');
+            const trafficLbl = c.infinite ? '配额无需追加' : '随机流量奖励';
+            const fertCap = Number(c.fertilizerCap ?? 100);
+            const fertCount = c.fertilizerCount ?? '-';
+            let fertVal = '+0 袋';
+            let fertLbl = '背包 ' + esc(fertCount) + ' / ' + esc(fertCap);
+            if (c.fertilizerGranted > 0) {
+              fertVal = '+' + esc(c.fertilizerGranted) + ' 袋';
+              if (c.fertilizerCapped) fertLbl += ' · 已满';
+            } else if (c.fertilizerCapped) {
+              fertVal = '已满';
+              fertLbl = '背包 ' + esc(fertCount) + ' / ' + esc(fertCap);
+            }
+            let html = '<div class="wcm-rewards">'
+              + '<div class="wcm-reward-tile traffic">'
+              +   '<div class="wcm-reward-icon">' + WCM_ICONS.traffic + '</div>'
+              +   '<div class="wcm-reward-val">' + trafficVal + '</div>'
+              +   '<div class="wcm-reward-lbl">' + trafficLbl + '</div>'
+              + '</div>'
+              + '<div class="wcm-reward-tile fert">'
+              +   '<div class="wcm-reward-icon"><img id="wcm-fert-img" src="/img/farm/icon_fertilizer.png?v=1" alt=""></div>'
+              +   '<div class="wcm-reward-val">' + fertVal + '</div>'
+              +   '<div class="wcm-reward-lbl">' + fertLbl + '</div>'
+              + '</div>'
+              + '</div>'
+              + buildCheckinStatsHtml(c.streak, c.totalCheckins);
+            if (c.upgraded && c.newGroupLabel) {
+              html += '<div class="wcm-pill upgrade">🎊 恭喜升级 · ' + esc(c.newGroupLabel) + '</div>';
+            }
+            if (c.progressLine) {
+              html += '<div class="wcm-pill">' + esc(c.progressLine) + '</div>';
+            }
+            openWebCheckinCard({
+              tone: 'ok',
+              title: '签到成功',
+              subtitle: '今日奖励已发放至账户与农场背包',
+              html,
+              showFarmBtn: true,
+              closeLabel: '收下',
+            });
+            refreshPanelSummary();
+          }
+        } catch (e) {
+          toast('网络错误，请稍后重试', 2500, 'error');
+        } finally {
+          if (!markedDone) {
+            btnWebCheckin.disabled = false;
+            btnWebCheckin.innerHTML = origHtml;
+          }
+        }
+      });
+    }
+
+    const nextUuidResetAt = <%- JSON.stringify(nextUuidResetAt || 0) %>;
+    const nextSubResetAt = <%- JSON.stringify(nextSubResetAt || 0) %>;
+    function fmtCountdown(ms) {
+      if (ms <= 0) return '即将重置';
+      const s = Math.floor(ms / 1000);
+      const d = Math.floor(s / 86400);
+      const h = Math.floor((s % 86400) / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      if (d > 0) return `${d}天 ${h}小时`;
+      if (h > 0) return `${h}小时 ${m}分钟`;
+      return `${m}分钟`;
+    }
+    function tickResetCountdown() {
+      const now = Date.now();
+      const u = document.getElementById('uuid-reset-countdown');
+      const t = document.getElementById('sub-reset-countdown');
+      if (u) {
+        if (nextUuidResetAt === -1) { u.textContent = '永不重置 ✨'; u.style.color = '#15803d'; }
+        else u.textContent = fmtCountdown(nextUuidResetAt - now);
+      }
+      if (t) {
+        if (nextSubResetAt === -1) { t.textContent = '永不重置 ✨'; t.style.color = '#15803d'; }
+        else t.textContent = fmtCountdown(nextSubResetAt - now);
+      }
+    }
+    tickResetCountdown();
+    setInterval(tickResetCountdown, 30000);
+  </script>
+
+<%- include('partials/foot') %>

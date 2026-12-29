@@ -1,0 +1,1354 @@
+<style nonce="<%= nonce %>">
+  .node-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 8px;
+    border-radius: 9999px;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1.5;
+    letter-spacing: 0.03em;
+    border: 1px solid transparent;
+    backdrop-filter: blur(4px);
+  }
+  .node-badge--vless { background: rgba(244, 63, 94, 0.14); color: #fda4af; border-color: rgba(244, 63, 94, 0.35); }
+  .node-badge--hy2 { background: rgba(245, 158, 11, 0.14); color: #fcd34d; border-color: rgba(245, 158, 11, 0.35); }
+  .node-badge--ss { background: rgba(34, 211, 238, 0.14); color: #67e8f9; border-color: rgba(34, 211, 238, 0.35); }
+  .node-badge--v6 { background: rgba(139, 92, 246, 0.14); color: #c4b5fd; border-color: rgba(139, 92, 246, 0.35); }
+  .node-badge--rate { background: rgba(16, 185, 129, 0.14); color: #6ee7b7; border-color: rgba(16, 185, 129, 0.35); }
+  .node-badge--cap { background: rgba(245, 158, 11, 0.14); color: #fde68a; border-color: rgba(245, 158, 11, 0.30); }
+</style>
+<%
+  function renderNodeBadges(n) {
+    const _capTb = (n.traffic_cap || 0) > 0 ? (n.traffic_cap / 1099511627776) : 0;
+    const _capLabel = _capTb > 0 ? ((_capTb >= 10 ? _capTb.toFixed(0) : Number(_capTb.toFixed(1))) + 'TB上限') : '';
+    let out = '';
+    if (n.protocol === 'ss') {
+      out += '<span class="node-badge node-badge--ss">SS</span>';
+    } else if (n.protocol === 'hy2') {
+      out += '<span class="node-badge node-badge--hy2">Hy2</span>';
+    } else {
+      out += '<span class="node-badge node-badge--vless">VLESS</span>';
+    }
+    if (n.ip_version === 6) {
+      out += ' <span class="node-badge node-badge--v6">v6</span>';
+    }
+    out += ` <span class="node-badge node-badge--rate${(n.traffic_rate != null && n.traffic_rate !== 1) ? '' : ' hidden'}" data-rate-badge="${n.id}">${n.traffic_rate}x</span>`;
+    out += ` <span class="node-badge node-badge--cap${_capLabel ? '' : ' hidden'}" data-cap-badge="${n.id}">${_capLabel}</span>`;
+    return out;
+  }
+%>
+<!-- 节点管理 Tab -->
+<div class="tab-panel active space-y-4" data-tab="nodes">
+  <!-- 节点工具栏 -->
+  <% const deadNodesCount = nodes.filter(n => !n.is_active && !(n.remark && ['被墙', '离线', '部署中'].some(k => n.remark.includes(k)))).length; %>
+  <div class="glass rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+    <div class="text-xs text-gray-400">
+      共 <span class="text-white font-medium" id="total-node-count"><%= nodes.length %></span> 个节点，当前去重在线
+      <span class="text-emerald-400 font-medium" id="admin-total-online-count" title="最近 3 分钟内产生有效流量的去重在线用户数"><%= typeof totalOnlineUsers !== 'undefined' ? totalOnlineUsers : 0 %></span> 人，离线/未知(失效)节点
+      <span class="<%= deadNodesCount > 0 ? 'text-red-400 font-medium' : 'text-gray-300' %>" id="dead-node-count"><%= deadNodesCount %></span> 个
+      <span id="dead-cleanup-status" class="hidden ml-2 text-amber-400"></span>
+    </div>
+    <button type="button" id="btn-cleanup-dead-nodes" data-dead-count="<%= deadNodesCount %>" class="bg-rose-600 hover:bg-rose-500 text-white text-xs px-3 py-1.5 rounded-lg transition font-medium" <%= deadNodesCount === 0 ? 'disabled style="opacity:0.45;cursor:not-allowed"' : '' %>>
+      🗑️ 一键删除全部失效节点 (<%= deadNodesCount %>)
+    </button>
+  </div>
+  <!-- 移动端卡片布局 -->
+  <div class="sm:hidden space-y-3">
+    <% nodes.forEach(function(n) { %>
+    <div class="glass rounded-2xl p-4 space-y-3" data-node-id="<%= n.id %>">
+      <% const _capTb = (n.traffic_cap || 0) > 0 ? (n.traffic_cap / 1099511627776) : 0; const _capLabel = _capTb > 0 ? ((_capTb >= 10 ? _capTb.toFixed(0) : Number(_capTb.toFixed(1))) + 'TB上限') : ''; %>
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-1 min-w-0">
+          <span class="font-medium text-white text-sm" data-node-name-cell="<%= n.id %>"><%= n.name %></span>
+          <%- renderNodeBadges(n) %>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0" data-status-cell="<%= n.id %>">
+          <% if (n.remark && n.remark.includes('被墙')) { %>
+            <span class="inline-block w-2.5 h-2.5 rounded-full bg-red-500 shadow-[0_0_6px_rgba(239,68,68,0.6)]"></span>
+            <span class="text-xs text-red-400">🧱 被墙</span>
+          <% } else if (n.remark && n.remark.includes('离线')) { %>
+            <span class="inline-block w-2.5 h-2.5 rounded-full bg-red-500 shadow-[0_0_6px_rgba(239,68,68,0.6)]"></span>
+            <span class="text-xs text-red-400">离线</span>
+          <% } else if (n.remark && n.remark.includes('部署中')) { %>
+            <span class="inline-block w-2.5 h-2.5 rounded-full bg-yellow-400 shadow-[0_0_6px_rgba(250,204,21,0.6)]"></span>
+            <span class="text-xs text-yellow-400">部署中</span>
+          <% } else if (n.is_active) { %>
+            <span class="inline-block w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.6)]"></span>
+            <span class="text-xs text-emerald-400">在线</span>
+          <% } else { %>
+            <span class="inline-block w-2.5 h-2.5 rounded-full bg-gray-500"></span>
+            <span class="text-xs text-gray-500">未知</span>
+          <% } %>
+        </div>
+      </div>
+      <div class="grid grid-cols-2 gap-2 text-xs">
+        <div class="min-w-0"><span class="text-gray-500">地址</span>
+          <code class="block text-gray-400 break-all mt-0.5 font-mono" style="font-size:10px" id="host-display-m-<%= n.id %>" title="<%= n.host %>"><%= n.host %></code>
+        </div>
+        <div><span class="text-gray-500">端口</span><span class="block text-gray-300 mt-0.5"><%= n.port %></span></div>
+        <div><span class="text-gray-500">用户组</span>
+          <select data-node-id="<%= n.id %>" class="js-node-level-select block mt-0.5 bg-black/30 text-white text-xs px-2 py-1 rounded-lg border border-white/10">
+            <% USER_GROUPS.forEach(function(g, i) { %>
+            <option value="<%= i %>" <%= (n.min_level||0) === i ? 'selected' : '' %>><%= g.name %><%= g.badge ? ' '+g.badge : '' %></option>
+            <% }); %>
+          </select>
+        </div>
+        <div><span class="text-gray-500">在线</span>
+          <% const _ocm = (typeof nodeOnlineCount !== 'undefined' && n.is_active && nodeOnlineCount.get(n.id)) || 0; const _oum = (typeof nodeOnlineUsers !== 'undefined' && n.is_active && nodeOnlineUsers.get(n.id)) || []; %>
+          <span class="block mt-0.5 text-xs <%= _ocm > 0 ? 'text-emerald-400' : 'text-gray-500' %>" data-online-cell="<%= n.id %>" title="<%= _oum.length ? ('在线: ' + _oum.join(', ')) : '当前无活跃用户' %>"><%= _ocm %> 人</span>
+        </div>
+        <div><span class="text-gray-500">Agent</span>
+          <span class="block mt-0.5" data-agent-cell="<%= n.id %>">
+            <% if (onlineAgents.has(n.id)) { %>
+              <span class="inline-block w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.6)]" title="Agent 在线"></span>
+            <% } else { %>
+              <span class="inline-block w-2.5 h-2.5 rounded-full bg-gray-600" title="Agent 离线"></span>
+            <% } %>
+          </span>
+        </div>
+        <div><span class="text-gray-500">最后检测(北京)</span><span class="block text-gray-500 mt-0.5" data-last-check-cell="<%= n.id %>"><%= n.last_check_display || n.last_check || '-' %></span></div>
+      </div>
+      <div class="flex gap-3 pt-1 border-t border-white/5">
+        <button type="button" data-id="<%= n.id %>" data-name="<%= n.name %>" data-host="<%= n.host %>" class="js-open-node-edit text-rose-400 hover:text-rose-300 text-xs">编辑</button>
+        <button type="button" data-node-id="<%= n.id %>" class="js-restart-xray text-amber-400 hover:text-amber-300 text-xs">重启</button>
+        <button type="button" data-node-id="<%= n.id %>" data-node-name="<%= n.name %>" class="js-delete-node-btn text-red-400 hover:text-red-300 text-xs">删除</button>
+      </div>
+    </div>
+    <% }); %>
+  </div>
+
+  <!-- 桌面端表格布局 -->
+  <div class="hidden sm:block glass rounded-2xl overflow-hidden">
+    <div class="overflow-x-auto">
+      <table class="w-full text-sm text-left">
+        <thead class="text-gray-500 border-b border-white/5 text-xs">
+          <tr>
+            <th class="py-3 px-4 whitespace-nowrap">名称</th><th class="py-3 px-4 whitespace-nowrap">地址</th><th class="py-3 px-4 whitespace-nowrap">端口</th>
+            <th class="py-3 px-4 whitespace-nowrap">用户组</th><th class="py-3 px-4 whitespace-nowrap">在线</th><th class="py-3 px-4 whitespace-nowrap">状态</th><th class="py-3 px-4 whitespace-nowrap">Agent</th><th class="py-3 px-4 hidden md:table-cell whitespace-nowrap">最后检测(北京)</th><th class="py-3 px-4 whitespace-nowrap">操作</th>
+          </tr>
+        </thead>
+        <tbody class="text-gray-300">
+          <% nodes.forEach(function(n) { %>
+          <tr class="border-b border-white/5 hover:bg-white/[0.02]" data-node-id="<%= n.id %>">
+            <td class="py-3 px-4 font-medium text-white text-xs whitespace-nowrap"><div class="flex flex-wrap items-center gap-1.5"><span data-node-name-cell="<%= n.id %>"><%= n.name %></span><%- renderNodeBadges(n) %></div></td>
+            <td class="py-3 px-4 whitespace-nowrap">
+              <code class="block text-xs text-gray-400 truncate font-mono" style="max-width:180px" id="host-display-<%= n.id %>" title="<%= n.host %>"><%= n.host %></code>
+            </td>
+            <td class="py-3 px-4 text-xs whitespace-nowrap"><%= n.port %></td>
+            <td class="py-3 px-4 whitespace-nowrap">
+              <select data-node-id="<%= n.id %>" class="js-node-level-select bg-black/30 text-white text-xs px-2 py-1 rounded-lg border border-white/10">
+                <% USER_GROUPS.forEach(function(g, i) { %>
+                <option value="<%= i %>" <%= (n.min_level||0) === i ? 'selected' : '' %>><%= g.name %><%= g.badge ? ' '+g.badge : '' %></option>
+                <% }); %>
+              </select>
+            </td>
+            <td class="py-3 px-4 whitespace-nowrap">
+              <% const _oc = (typeof nodeOnlineCount !== 'undefined' && n.is_active && nodeOnlineCount.get(n.id)) || 0; const _ou = (typeof nodeOnlineUsers !== 'undefined' && n.is_active && nodeOnlineUsers.get(n.id)) || []; %>
+              <span class="text-xs <%= _oc > 0 ? 'text-emerald-400' : 'text-gray-500' %>" data-online-cell="<%= n.id %>" title="<%= _ou.length ? ('在线: ' + _ou.join(', ')) : '当前无活跃用户' %>"><%= _oc %> 人</span>
+            </td>
+            <td class="py-3 px-4 whitespace-nowrap" data-status-cell="<%= n.id %>">
+              <div class="flex items-center gap-1.5">
+                <% if (n.remark && n.remark.includes('被墙')) { %>
+                  <span class="inline-block w-2.5 h-2.5 rounded-full bg-red-500 shadow-[0_0_6px_rgba(239,68,68,0.6)]"></span>
+                  <span class="text-xs text-red-400" title="<%= n.remark %>">🧱 被墙</span>
+                <% } else if (n.remark && n.remark.includes('离线')) { %>
+                  <span class="inline-block w-2.5 h-2.5 rounded-full bg-red-500 shadow-[0_0_6px_rgba(239,68,68,0.6)]"></span>
+                  <span class="text-xs text-red-400" title="<%= n.remark %>">离线</span>
+                <% } else if (n.remark && n.remark.includes('部署中')) { %>
+                  <span class="inline-block w-2.5 h-2.5 rounded-full bg-yellow-400 shadow-[0_0_6px_rgba(250,204,21,0.6)]"></span>
+                  <span class="text-xs text-yellow-400">部署中</span>
+                <% } else if (n.is_active) { %>
+                  <span class="inline-block w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.6)]"></span>
+                  <span class="text-xs text-emerald-400">在线</span>
+                <% } else { %>
+                  <span class="inline-block w-2.5 h-2.5 rounded-full bg-gray-500"></span>
+                  <span class="text-xs text-gray-500">未知</span>
+                <% } %>
+                <% if (n.remark && !['被墙','离线','部署中'].some(k => n.remark.includes(k))) { %>
+                  <span class="text-xs text-gray-500" title="<%= n.remark %>">(<%= n.remark.substring(0, 15) %>)</span>
+                <% } %>
+              </div>
+            </td>
+            <td class="py-3 px-4 whitespace-nowrap" data-agent-cell="<%= n.id %>">
+              <% if (onlineAgents.has(n.id)) { %>
+                <span class="inline-block w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.6)]" title="Agent 在线"></span>
+              <% } else { %>
+                <span class="inline-block w-2.5 h-2.5 rounded-full bg-gray-600" title="Agent 离线"></span>
+              <% } %>
+            </td>
+            <td class="py-3 px-4 text-xs text-gray-500 hidden md:table-cell whitespace-nowrap" data-last-check-cell="<%= n.id %>"><%= n.last_check_display || n.last_check || '-' %></td>
+            <td class="py-3 px-4 space-x-2 whitespace-nowrap">
+              <button type="button" data-id="<%= n.id %>" data-name="<%= n.name %>" data-host="<%= n.host %>" class="js-open-node-edit text-rose-400 hover:text-rose-300 text-xs">编辑</button>
+              <button type="button" data-node-id="<%= n.id %>" class="js-restart-xray text-amber-400 hover:text-amber-300 text-xs">重启</button>
+              <button type="button" data-node-id="<%= n.id %>" data-node-name="<%= n.name %>" class="js-delete-node-btn text-red-400 hover:text-red-300 text-xs">删除</button>
+            </td>
+          </tr>
+          <% }); %>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- 添加 / 部署节点（SSH 一键部署） -->
+  <details class="glass nd-card">
+    <summary class="nd-summary">
+      <span>🚀 一键部署节点</span>
+      <span class="nd-summary-sub">Reality · VLESS+WS (CDN) · Hy2 · Shadowsocks</span>
+    </summary>
+    <div class="nd-body">
+      <form id="smart-deploy-form" method="POST" action="/admin/api/nodes/deploy-smart" class="nd-form">
+        <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+        <input type="hidden" name="protocols_json" id="protocols-json-input" value="">
+
+        <!-- ① 服务器连接信息 -->
+        <div class="nd-section">
+          <div class="nd-section-head">
+            <span class="nd-section-title">① 服务器连接信息</span>
+            <span class="nd-section-hint" id="deploy-ssh-hint">密码加密存于服务器数据库，不写入代码</span>
+          </div>
+          <div class="nd-grid-2">
+            <div class="nd-field">
+              <label class="nd-label">服务器 IP<span class="nd-req">*</span></label>
+              <input type="text" name="host" placeholder="例如 1.2.3.4" required class="nd-input">
+            </div>
+            <div class="nd-field">
+              <label class="nd-label">SSH 密码</label>
+              <input type="password" name="ssh_password" id="deploy-ssh-password" placeholder="请输入 SSH 密码" class="nd-input" autocomplete="new-password">
+              <div class="nd-preset-bar">
+                <span id="deploy-ssh-saved-pill" class="nd-preset-pill is-empty">未保存默认密码</span>
+                <label class="nd-preset-check"><input type="checkbox" name="save_ssh_password" id="deploy-save-ssh-pass"><span>部署时保存</span></label>
+                <button type="button" id="btn-save-ssh-preset" class="nd-preset-btn">保存密码</button>
+                <button type="button" id="btn-clear-ssh-preset" class="nd-preset-btn nd-preset-btn-danger hidden">清除</button>
+              </div>
+            </div>
+            <div class="nd-field">
+              <label class="nd-label">SSH 端口</label>
+              <input type="number" name="ssh_port" placeholder="默认 22" min="1" max="65535" class="nd-input">
+            </div>
+            <div class="nd-field">
+              <label class="nd-label">SSH 用户名</label>
+              <input type="text" name="ssh_user" placeholder="默认 root" class="nd-input">
+            </div>
+          </div>
+        </div>
+
+        <!-- ② 公共 Socks5 落地模板 -->
+        <details class="nd-section" id="shared-socks5-panel">
+          <summary class="nd-section-summary">
+            <span>② 公共 Socks5 落地模板</span>
+            <span class="nd-section-hint">可选 · 可保存多套模板，密码加密存库</span>
+          </summary>
+          <input type="hidden" name="shared_socks5_template_id" id="shared-s5-template-id" value="">
+          <div class="nd-preset-bar nd-preset-bar-top">
+            <select id="shared-s5-template-sel" class="nd-select nd-select-sm">
+              <option value="">选择已保存落地模板…</option>
+            </select>
+            <button type="button" id="btn-delete-s5-tpl" class="nd-preset-btn nd-preset-btn-danger hidden">删除模板</button>
+          </div>
+          <div class="nd-grid-2">
+            <div class="nd-field">
+              <label class="nd-label">Socks5 地址</label>
+              <input type="text" name="socks5_host" id="shared-s5-host" placeholder="如 127.0.0.1" class="nd-input">
+            </div>
+            <div class="nd-field">
+              <label class="nd-label">端口</label>
+              <input type="number" name="socks5_port" id="shared-s5-port" placeholder="默认 1080" min="1" max="65535" class="nd-input">
+            </div>
+            <div class="nd-field">
+              <label class="nd-label">用户名</label>
+              <input type="text" name="socks5_user" id="shared-s5-user" placeholder="无认证可留空" class="nd-input">
+            </div>
+            <div class="nd-field">
+              <label class="nd-label">密码</label>
+              <input type="password" name="socks5_pass" id="shared-s5-pass" placeholder="无认证可留空" class="nd-input" autocomplete="new-password">
+            </div>
+          </div>
+          <div class="nd-preset-save-row">
+            <input type="text" name="socks5_template_name" id="shared-s5-tpl-name" placeholder="模板名称（如 美国家宽-10010）" class="nd-input">
+            <label class="nd-preset-check"><input type="checkbox" name="save_socks5_template" id="deploy-save-s5-tpl"><span>部署时保存</span></label>
+            <button type="button" id="btn-save-s5-tpl" class="nd-preset-btn">保存为模板</button>
+          </div>
+        </details>
+
+        <!-- ③ 协议选择与独立出口 -->
+        <div class="nd-protos">
+          <div class="nd-section-head" style="margin-bottom:2px">
+            <span class="nd-section-title">③ 选择要部署的协议</span>
+            <span class="nd-section-hint">可多选，每个协议独立控制直连或 Socks5 落地</span>
+          </div>
+
+          <!-- VLESS Reality -->
+          <div class="nd-proto is-enabled" id="proto-card-reality">
+            <div class="nd-proto-head">
+              <label class="nd-proto-toggle">
+                <input type="checkbox" id="proto-en-reality" checked>
+                <span class="nd-proto-name">VLESS Reality</span>
+                <span class="nd-badge nd-badge-rose">TCP · IPv4</span>
+              </label>
+              <div class="nd-out-wrap" id="proto-out-wrap-reality">
+                <span>出口</span>
+                <select id="proto-out-reality" class="nd-select nd-select-sm">
+                  <option value="direct">直连（数据中心 IP）</option>
+                  <option value="shared">复用公共落地</option>
+                  <option value="custom">独立落地 IP</option>
+                </select>
+              </div>
+            </div>
+            <div id="proto-body-reality" class="nd-proto-body">
+              <div class="nd-grid-2">
+                <div class="nd-field">
+                  <label class="nd-label">监听端口</label>
+                  <input type="number" id="proto-port-reality" placeholder="留空自动优先 443" min="1" max="65535" class="nd-input">
+                </div>
+                <div class="nd-field" style="justify-content:center">
+                  <p class="nd-tip">自动生成 x25519 密钥，并实测挑选同地区最快 SNI。</p>
+                </div>
+              </div>
+              <div id="proto-custom-s5-reality" class="nd-custom-s5 hidden">
+                <div class="nd-custom-s5-title">VLESS Reality 独立 Socks5 落地</div>
+                <div class="nd-grid-2">
+                  <div class="nd-field"><label class="nd-label">Socks5 地址<span class="nd-req">*</span></label><input type="text" id="proto-s5-host-reality" placeholder="如 10.0.0.2" class="nd-input"></div>
+                  <div class="nd-field"><label class="nd-label">端口</label><input type="number" id="proto-s5-port-reality" placeholder="默认 1080" min="1" max="65535" class="nd-input"></div>
+                  <div class="nd-field"><label class="nd-label">用户名</label><input type="text" id="proto-s5-user-reality" placeholder="可选" class="nd-input"></div>
+                  <div class="nd-field"><label class="nd-label">密码</label><input type="password" id="proto-s5-pass-reality" placeholder="可选" class="nd-input"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- VLESS + WS (CDN) -->
+          <div class="nd-proto" id="proto-card-ws">
+            <div class="nd-proto-head">
+              <label class="nd-proto-toggle">
+                <input type="checkbox" id="proto-en-ws">
+                <span class="nd-proto-name">VLESS + WS</span>
+                <span class="nd-badge nd-badge-sky">CDN · 自动签证书</span>
+              </label>
+              <div class="nd-out-wrap is-disabled" id="proto-out-wrap-ws">
+                <span>出口</span>
+                <select id="proto-out-ws" disabled class="nd-select nd-select-sm">
+                  <option value="direct">直连（数据中心 IP）</option>
+                  <option value="shared">复用公共落地</option>
+                  <option value="custom">独立落地 IP</option>
+                </select>
+              </div>
+            </div>
+            <div id="proto-body-ws" class="nd-proto-body hidden">
+              <div class="nd-grid-3">
+                <div class="nd-field">
+                  <label class="nd-label">绑定域名<span class="nd-req">*</span></label>
+                  <input type="text" id="proto-ws-domain" placeholder="如 ws.example.com" class="nd-input">
+                </div>
+                <div class="nd-field">
+                  <label class="nd-label">WS 路径</label>
+                  <input type="text" id="proto-ws-path" placeholder="留空自动随机生成" class="nd-input">
+                </div>
+                <div class="nd-field">
+                  <label class="nd-label">监听端口</label>
+                  <input type="number" id="proto-port-ws" placeholder="自动: 443 / 8443" min="1" max="65535" class="nd-input">
+                </div>
+              </div>
+              <p class="nd-tip nd-tip-sky">先将域名 A 记录解析到服务器 IP（暂不开 CF 小云朵），脚本自动签发 Let's Encrypt 证书；部署完成后在 CF 开启小云朵即可。若同时开启 Reality，WS 默认使用 8443 端口。</p>
+              <div id="proto-custom-s5-ws" class="nd-custom-s5 hidden">
+                <div class="nd-custom-s5-title">VLESS + WS 独立 Socks5 落地</div>
+                <div class="nd-grid-2">
+                  <div class="nd-field"><label class="nd-label">Socks5 地址<span class="nd-req">*</span></label><input type="text" id="proto-s5-host-ws" placeholder="如 10.0.0.2" class="nd-input"></div>
+                  <div class="nd-field"><label class="nd-label">端口</label><input type="number" id="proto-s5-port-ws" placeholder="默认 1080" min="1" max="65535" class="nd-input"></div>
+                  <div class="nd-field"><label class="nd-label">用户名</label><input type="text" id="proto-s5-user-ws" placeholder="可选" class="nd-input"></div>
+                  <div class="nd-field"><label class="nd-label">密码</label><input type="password" id="proto-s5-pass-ws" placeholder="可选" class="nd-input"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Hysteria 2 -->
+          <div class="nd-proto" id="proto-card-hy2">
+            <div class="nd-proto-head">
+              <label class="nd-proto-toggle">
+                <input type="checkbox" id="proto-en-hy2">
+                <span class="nd-proto-name">Hysteria 2</span>
+                <span class="nd-badge nd-badge-amber">UDP · 弱网加速</span>
+              </label>
+              <div class="nd-out-wrap is-disabled" id="proto-out-wrap-hy2">
+                <span>出口</span>
+                <select id="proto-out-hy2" disabled class="nd-select nd-select-sm">
+                  <option value="direct">直连（数据中心 IP）</option>
+                  <option value="shared">复用公共落地</option>
+                  <option value="custom">独立落地 IP</option>
+                </select>
+              </div>
+            </div>
+            <div id="proto-body-hy2" class="nd-proto-body hidden">
+              <p class="nd-tip">自动随机端口 + 同地区最快 SNI 自签证书；服务端默认不限速，由客户端自动探测。</p>
+              <div id="proto-custom-s5-hy2" class="nd-custom-s5 hidden">
+                <div class="nd-custom-s5-title">Hysteria 2 独立 Socks5 落地</div>
+                <div class="nd-grid-2">
+                  <div class="nd-field"><label class="nd-label">Socks5 地址<span class="nd-req">*</span></label><input type="text" id="proto-s5-host-hy2" placeholder="如 10.0.0.2" class="nd-input"></div>
+                  <div class="nd-field"><label class="nd-label">端口</label><input type="number" id="proto-s5-port-hy2" placeholder="默认 1080" min="1" max="65535" class="nd-input"></div>
+                  <div class="nd-field"><label class="nd-label">用户名</label><input type="text" id="proto-s5-user-hy2" placeholder="可选" class="nd-input"></div>
+                  <div class="nd-field"><label class="nd-label">密码</label><input type="password" id="proto-s5-pass-hy2" placeholder="可选" class="nd-input"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Shadowsocks -->
+          <div class="nd-proto" id="proto-card-ss">
+            <div class="nd-proto-head">
+              <label class="nd-proto-toggle">
+                <input type="checkbox" id="proto-en-ss">
+                <span class="nd-proto-name">Shadowsocks</span>
+                <span class="nd-badge nd-badge-cyan">TCP/UDP · IPv6</span>
+              </label>
+              <div class="nd-out-wrap is-disabled" id="proto-out-wrap-ss">
+                <span>出口</span>
+                <select id="proto-out-ss" disabled class="nd-select nd-select-sm">
+                  <option value="direct">直连（数据中心 IP）</option>
+                  <option value="shared">复用公共落地</option>
+                  <option value="custom">独立落地 IP</option>
+                </select>
+              </div>
+            </div>
+            <div id="proto-body-ss" class="nd-proto-body hidden">
+              <div class="nd-grid-2">
+                <div class="nd-field">
+                  <label class="nd-label">加密方式</label>
+                  <select id="proto-ss-method" name="ss_method" class="nd-select">
+                    <option value="aes-256-gcm">aes-256-gcm（推荐）</option>
+                    <option value="aes-128-gcm">aes-128-gcm</option>
+                    <option value="chacha20-ietf-poly1305">chacha20-ietf-poly1305</option>
+                  </select>
+                </div>
+                <div class="nd-field" style="justify-content:center">
+                  <p class="nd-tip">自动检测服务器全局 IPv6 地址并分配随机端口。</p>
+                </div>
+              </div>
+              <div id="proto-custom-s5-ss" class="nd-custom-s5 hidden">
+                <div class="nd-custom-s5-title">Shadowsocks 独立 Socks5 落地</div>
+                <div class="nd-grid-2">
+                  <div class="nd-field"><label class="nd-label">Socks5 地址<span class="nd-req">*</span></label><input type="text" id="proto-s5-host-ss" placeholder="如 10.0.0.2" class="nd-input"></div>
+                  <div class="nd-field"><label class="nd-label">端口</label><input type="number" id="proto-s5-port-ss" placeholder="默认 1080" min="1" max="65535" class="nd-input"></div>
+                  <div class="nd-field"><label class="nd-label">用户名</label><input type="text" id="proto-s5-user-ss" placeholder="可选" class="nd-input"></div>
+                  <div class="nd-field"><label class="nd-label">密码</label><input type="password" id="proto-s5-pass-ss" placeholder="可选" class="nd-input"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 实时预览条 -->
+        <div class="nd-preview" id="deploy-preview-box">
+          <div class="nd-preview-title" id="deploy-mode-text">将部署 1 个节点：</div>
+          <div id="deploy-preview-list" class="nd-preview-list"></div>
+        </div>
+
+        <button type="submit" class="nd-submit" id="deploy-btn">🚀 开始部署</button>
+      </form>
+    </div>
+  </details>
+
+  <!-- 节点编辑弹窗 -->
+  <div id="node-edit-modal" class="fixed inset-0 z-50 hidden">
+    <div id="node-edit-backdrop" class="absolute inset-0 bg-black/60"></div>
+    <div class="absolute inset-0 flex items-center justify-center p-4">
+      <form id="node-edit-form" method="POST" class="w-full max-w-md glass rounded-2xl p-4 space-y-3 border border-white/10">
+        <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+        <h3 class="text-white text-sm font-medium">编辑节点</h3>
+        <input type="hidden" name="id" id="node-edit-id">
+        <div>
+          <label class="text-xs text-gray-400">节点名称</label>
+          <input type="text" name="name" id="node-edit-name" required class="mt-1 w-full bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
+        </div>
+        <div>
+          <label class="text-xs text-gray-400">连接地址（IP / 域名）</label>
+          <input type="text" name="host" id="node-edit-host" required class="mt-1 w-full bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
+        </div>
+        <div id="node-ssh-host-wrap" class="hidden">
+          <label class="text-xs text-gray-400">SSH 管理地址（独立管理 IP 时保留原值，不会误改）</label>
+          <input type="text" name="ssh_host" id="node-edit-ssh-host" class="mt-1 w-full bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
+        </div>
+        <div>
+          <label class="text-xs text-gray-400">流量上限（TB，同机节点共享，0=不限）</label>
+          <div class="flex items-center gap-2 mt-1">
+            <input type="number" name="cap_tb" id="node-edit-cap" min="0" step="0.1" value="0" class="flex-1 bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
+            <span class="text-gray-500 text-xs">TB</span>
+            <button type="button" id="btn-save-traffic-cap" class="bg-amber-600 hover:bg-amber-500 text-white px-3 py-1.5 rounded-lg text-xs">设置</button>
+          </div>
+        </div>
+        <div>
+          <label class="text-xs text-gray-400">流量倍率（0=不计流量，0.5=半价，1=正常，2=双倍）</label>
+          <div class="flex items-center gap-2 mt-1">
+            <input type="number" name="traffic_rate" id="node-edit-rate" min="0" step="0.1" value="1" class="flex-1 bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
+            <span class="text-gray-500 text-xs">x</span>
+          </div>
+        </div>
+        <div class="flex justify-end gap-2 pt-1">
+          <button type="button" class="js-close-node-edit px-3 py-1.5 rounded-lg text-xs text-gray-300 hover:text-white">取消</button>
+          <button id="node-edit-submit" class="px-3 py-1.5 rounded-lg text-xs bg-rose-600 hover:bg-rose-500 text-white">保存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<script nonce="<%= nonce %>">
+let _editingIsManual = false;
+
+function formatCapBadgeText(capBytes) {
+  const cap = Number(capBytes || 0);
+  if (!cap || cap <= 0) return '';
+  const tb = cap / 1099511627776;
+  return (tb >= 10 ? tb.toFixed(0) : Number(tb.toFixed(1))) + 'TB上限';
+}
+
+function openNodeEditModal(id, name, host) {
+  const modal = document.getElementById('node-edit-modal');
+  const form = document.getElementById('node-edit-form');
+  const submitBtn = document.getElementById('node-edit-submit');
+  _editingIsManual = false;
+  document.getElementById('node-edit-id').value = id;
+  document.getElementById('node-edit-name').value = name || '';
+  document.getElementById('node-edit-host').value = host || '';
+  document.getElementById('node-edit-cap').value = '0';
+  document.getElementById('node-edit-rate').value = '1';
+  const sshWrap = document.getElementById('node-ssh-host-wrap');
+  const sshInput = document.getElementById('node-edit-ssh-host');
+  if (sshWrap) sshWrap.classList.add('hidden');
+  if (sshInput) sshInput.value = '';
+  if (submitBtn) { submitBtn.textContent = '保存'; submitBtn.disabled = false; }
+  form.action = '/admin/api/nodes/' + id + '/update-basic';
+  modal.classList.remove('hidden');
+  // 加载节点详细配置与流量上限
+  fetch('/admin/api/nodes/' + id + '/info', { cache: 'no-store', headers: { 'X-CSRF-Token': window._csrf || '' } })
+    .then(r => r.json()).then(d => {
+      if (String(document.getElementById('node-edit-id').value) !== String(id)) return;
+      if (d.traffic_cap) document.getElementById('node-edit-cap').value = (d.traffic_cap / 1099511627776).toFixed(2);
+      document.getElementById('node-edit-rate').value = d.traffic_rate ?? 1;
+      if (sshInput) sshInput.value = d.ssh_host || host || '';
+      if (sshWrap) sshWrap.classList.remove('hidden');
+    }).catch(() => {});
+}
+
+function openNodeEditModalFromBtn(btn) {
+  const id = btn?.dataset?.id;
+  const name = btn?.dataset?.name || '';
+  const host = btn?.dataset?.host || '';
+  if (!id) return;
+  openNodeEditModal(id, name, host);
+}
+
+function closeNodeEditModal() {
+  document.getElementById('node-edit-modal').classList.add('hidden');
+}
+
+function applyNodeBasicToDom(node) {
+  if (!node || !node.id) return;
+  const id = String(node.id);
+  document.querySelectorAll('[data-node-name-cell="' + id + '"]').forEach((el) => {
+    el.textContent = node.name;
+  });
+  ['host-display-' + id, 'host-display-m-' + id].forEach((domId) => {
+    const el = document.getElementById(domId);
+    if (el) {
+      el.textContent = node.host;
+      el.title = node.host;
+    }
+  });
+  document.querySelectorAll('.js-open-node-edit[data-id="' + id + '"]').forEach((btn) => {
+    btn.dataset.name = node.name;
+    btn.dataset.host = node.host;
+  });
+  document.querySelectorAll('.js-delete-node-btn[data-node-id="' + id + '"]').forEach((btn) => {
+    btn.dataset.nodeName = node.name;
+  });
+  const rate = Number(node.traffic_rate ?? 1);
+  document.querySelectorAll('[data-rate-badge="' + id + '"]').forEach((el) => {
+    if (rate !== 1) {
+      el.textContent = rate + 'x';
+      el.classList.remove('hidden');
+    } else {
+      el.classList.add('hidden');
+    }
+  });
+}
+
+async function submitNodeEditAjax(form) {
+  const id = document.getElementById('node-edit-id').value;
+  const name = (form.name.value || '').trim();
+  const host = (form.host.value || '').trim();
+  if (!name) { toast('节点名称不能为空', 2200, 'error'); return; }
+  if (!host) { toast('连接地址不能为空', 2200, 'error'); return; }
+
+  const payload = {
+    name,
+    host,
+    traffic_rate: form.traffic_rate ? form.traffic_rate.value : '1',
+  };
+  if (_editingIsManual) {
+    payload.sni = document.getElementById('node-edit-sni')?.value || '';
+    payload.allow_insecure = document.getElementById('node-edit-insecure')?.checked ? 1 : 0;
+  } else {
+    const sshHostVal = (document.getElementById('node-edit-ssh-host')?.value || '').trim();
+    if (sshHostVal) payload.ssh_host = sshHostVal;
+  }
+
+  const btn = document.getElementById('node-edit-submit');
+  btn.textContent = '保存中...';
+  btn.disabled = true;
+  try {
+    const res = await fetch('/admin/api/nodes/' + id + '/update-basic', {
+      method: 'POST',
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': window._csrf || ''
+      },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      toast('❌ ' + (data.error || '保存失败'), 3000, 'error');
+      return;
+    }
+    applyNodeBasicToDom(data.node || { id, name, host, traffic_rate: payload.traffic_rate });
+    closeNodeEditModal();
+    toast('✅ 节点信息已保存', 2200);
+  } catch (_) {
+    toast('❌ 网络异常，保存失败', 3000, 'error');
+  } finally {
+    btn.textContent = '保存';
+    btn.disabled = false;
+  }
+}
+
+// 一键部署节点：4 协议卡片独立出口 + 实时预览
+const DEPLOY_PROTO_KEYS = ['reality', 'ws', 'hy2', 'ss'];
+const DEPLOY_PROTO_META = {
+  reality: { label: 'VLESS Reality', color: 'nd-badge-rose' },
+  ws: { label: 'VLESS+WS', color: 'nd-badge-sky' },
+  hy2: { label: 'Hysteria 2', color: 'nd-badge-amber' },
+  ss: { label: 'Shadowsocks', color: 'nd-badge-cyan' },
+};
+
+function readDeployProtocolsState() {
+  const sharedHost = (document.getElementById('shared-s5-host')?.value || '').trim();
+  const sharedPort = document.getElementById('shared-s5-port')?.value || '1080';
+  const result = {};
+  for (const key of DEPLOY_PROTO_KEYS) {
+    const enabled = Boolean(document.getElementById('proto-en-' + key)?.checked);
+    const outboundMode = document.getElementById('proto-out-' + key)?.value || 'direct';
+    const item = {
+      enabled,
+      outbound_mode: outboundMode,
+      socks5_host: (document.getElementById('proto-s5-host-' + key)?.value || '').trim(),
+      socks5_port: parseInt(document.getElementById('proto-s5-port-' + key)?.value || '1080', 10) || 1080,
+      socks5_user: (document.getElementById('proto-s5-user-' + key)?.value || '').trim(),
+      socks5_pass: document.getElementById('proto-s5-pass-' + key)?.value || '',
+    };
+    if (key === 'reality') item.port = parseInt(document.getElementById('proto-port-reality')?.value || '0', 10) || null;
+    if (key === 'ws') {
+      item.domain = (document.getElementById('proto-ws-domain')?.value || '').trim();
+      item.ws_path = (document.getElementById('proto-ws-path')?.value || '').trim();
+      item.port = parseInt(document.getElementById('proto-port-ws')?.value || '0', 10) || null;
+    }
+    if (key === 'ss') {
+      item.ss_method = document.getElementById('proto-ss-method')?.value || 'aes-256-gcm';
+    }
+    result[key] = item;
+  }
+  return { result, sharedHost, sharedPort };
+}
+
+function updateDeployHint() {
+  const { result, sharedHost, sharedPort } = readDeployProtocolsState();
+  const modeText = document.getElementById('deploy-mode-text');
+  const previewList = document.getElementById('deploy-preview-list');
+  const btn = document.getElementById('deploy-btn');
+  const enabledKeys = [];
+
+  for (const key of DEPLOY_PROTO_KEYS) {
+    const st = result[key];
+    const body = document.getElementById('proto-body-' + key);
+    const outWrap = document.getElementById('proto-out-wrap-' + key);
+    const outSel = document.getElementById('proto-out-' + key);
+    const customBox = document.getElementById('proto-custom-s5-' + key);
+    const card = document.getElementById('proto-card-' + key);
+    if (body) body.classList.toggle('hidden', !st.enabled);
+    if (outWrap) outWrap.classList.toggle('is-disabled', !st.enabled);
+    if (outSel) outSel.disabled = !st.enabled;
+    if (customBox) customBox.classList.toggle('hidden', !(st.enabled && st.outbound_mode === 'custom'));
+    if (card) card.classList.toggle('is-enabled', st.enabled);
+    if (st.enabled) enabledKeys.push(key);
+  }
+
+  if (!modeText || !previewList || !btn) return;
+  previewList.innerHTML = '';
+
+  if (enabledKeys.length === 0) {
+    modeText.textContent = '⚠️ 请至少勾选一个协议';
+    modeText.style.color = '#f87171';
+    btn.textContent = '🚀 开始部署';
+    return;
+  }
+
+  modeText.textContent = `将部署 ${enabledKeys.length} 个节点：`;
+  modeText.style.color = '#d1d5db';
+  btn.textContent = enabledKeys.length >= 2 ? `⚡ 一键部署 ${enabledKeys.length} 个节点` : `🚀 部署 ${DEPLOY_PROTO_META[enabledKeys[0]].label}`;
+
+  for (const key of enabledKeys) {
+    const st = result[key];
+    let outText = '直连';
+    if (st.outbound_mode === 'shared') {
+      outText = sharedHost ? `公共落地 ${sharedHost}:${sharedPort}` : '⚠️ 未填公共落地';
+    } else if (st.outbound_mode === 'custom') {
+      outText = st.socks5_host ? `独立落地 ${st.socks5_host}:${st.socks5_port}` : '⚠️ 未填独立落地';
+    }
+    let extra = '';
+    if (key === 'ws') {
+      const autoPort = st.port || (result.reality.enabled ? 8443 : 443);
+      extra = st.domain ? ` · ${st.domain}:${autoPort}` : ' · 待填域名';
+    }
+    const chip = document.createElement('span');
+    chip.className = 'nd-chip ' + DEPLOY_PROTO_META[key].color;
+    chip.textContent = `${DEPLOY_PROTO_META[key].label}${extra}（${outText}）`;
+    previewList.appendChild(chip);
+  }
+}
+
+function validateSmartDeploy(form) {
+  const host = (form.host.value || '').trim();
+  if (!host) { toast('请填写服务器 IP', 2500, 'error'); form.host.focus(); return false; }
+
+  const sshPassInput = document.getElementById('deploy-ssh-password');
+  if (!(sshPassInput?.value || '') && !_deployPresetState.hasDefaultSshPassword) {
+    toast('请填写 SSH 密码（或点击「保存密码」设置默认密码）', 3000, 'error');
+    sshPassInput?.focus();
+    return false;
+  }
+
+  const { result, sharedHost } = readDeployProtocolsState();
+  const sharedTplId = document.getElementById('shared-s5-template-id')?.value || '';
+  const enabledKeys = DEPLOY_PROTO_KEYS.filter(k => result[k].enabled);
+  if (enabledKeys.length === 0) { toast('请至少勾选一个协议', 2500, 'error'); return false; }
+
+  for (const key of enabledKeys) {
+    const st = result[key];
+    if (key === 'ws') {
+      if (!st.domain) { toast('请填写 VLESS+WS 绑定的域名', 2500, 'error'); document.getElementById('proto-ws-domain')?.focus(); return false; }
+      if (/^\d{1,3}(\.\d{1,3}){3}$/.test(st.domain)) { toast('VLESS+WS 请填写域名（非 IP）以便自动申请证书', 3000, 'error'); document.getElementById('proto-ws-domain')?.focus(); return false; }
+    }
+    if (st.outbound_mode === 'shared' && !sharedHost && !sharedTplId) {
+      toast(`${DEPLOY_PROTO_META[key].label} 选择了复用公共落地，请先填写「② 公共 Socks5 落地模板」`, 3000, 'error');
+      const sp = document.getElementById('shared-socks5-panel');
+      if (sp) sp.open = true;
+      document.getElementById('shared-s5-host')?.focus();
+      return false;
+    }
+    if (st.outbound_mode === 'custom' && !st.socks5_host) {
+      toast(`请填写 ${DEPLOY_PROTO_META[key].label} 的独立 Socks5 地址`, 2800, 'error');
+      document.getElementById('proto-s5-host-' + key)?.focus();
+      return false;
+    }
+  }
+
+  const jsonInput = document.getElementById('protocols-json-input');
+  if (jsonInput) jsonInput.value = JSON.stringify(result);
+
+  const btn = document.getElementById('deploy-btn');
+  btn.textContent = '⏳ 部署任务提交中...';
+  btn.classList.add('btn-loading');
+  return true;
+}
+
+// 重启节点核心服务
+async function restartXray(nodeId, btn) {
+  const origText = btn.textContent;
+  btn.textContent = '⏳';
+  btn.disabled = true;
+  try {
+    const resp = await fetch(`/admin/api/nodes/${nodeId}/restart-xray`, {
+      method: 'POST', headers: { 'Accept': 'application/json', 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '' },
+      body: JSON.stringify({})
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (resp.ok && data.success) {
+      btn.textContent = '✅';
+      toast('✅ 重启指令已执行', 2000);
+    } else {
+      btn.textContent = '❌';
+      toast('❌ ' + (data.error || '重启失败'), 3000, 'error');
+    }
+  } catch {
+    btn.textContent = '❌';
+    toast('❌ 网络错误，重启失败', 3000, 'error');
+  }
+  setTimeout(() => { btn.textContent = origText; btn.disabled = false; }, 2000);
+}
+
+document.querySelectorAll('.js-node-level-select').forEach((select) => {
+  select.addEventListener('change', function onNodeLevelChange() {
+    const nodeId = this.dataset.nodeId;
+    if (!nodeId) return;
+    updateNodeLevel(nodeId, this.value);
+  });
+});
+
+document.querySelectorAll('.js-open-node-edit').forEach((btn) => {
+  btn.addEventListener('click', function onOpenNodeEdit() {
+    openNodeEditModalFromBtn(this);
+  });
+});
+
+document.querySelectorAll('.js-restart-xray').forEach((btn) => {
+  btn.addEventListener('click', function onRestartXray() {
+    const nodeId = this.dataset.nodeId;
+    if (!nodeId) return;
+    restartXray(nodeId, this);
+  });
+});
+
+document.querySelectorAll('.js-delete-node-btn').forEach((btn) => {
+  btn.addEventListener('click', async function onDeleteNode() {
+    const nodeId = this.dataset.nodeId;
+    const nodeName = this.dataset.nodeName || '';
+    if (!nodeId) return;
+    const ok = await _confirm(`确定删除节点 ${nodeName || '#' + nodeId}？将停止远端 Xray 和 Agent 服务`);
+    if (!ok) return;
+    this.disabled = true;
+    try {
+      const res = await fetch('/admin/api/nodes/' + nodeId + '/delete', {
+        method: 'POST',
+        headers: {
+          'Accept': 'application/json',
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': window._csrf || ''
+        },
+        body: '{}'
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) {
+        toast('❌ ' + (data.error || '删除失败'), 3000, 'error');
+        this.disabled = false;
+        return;
+      }
+      removeDeletedNodesFromDom([Number(nodeId)]);
+      toast('✅ 已删除节点 ' + (data.name || nodeName), 2500);
+    } catch (_) {
+      toast('❌ 网络异常，删除失败', 3000, 'error');
+      this.disabled = false;
+    }
+  });
+});
+
+DEPLOY_PROTO_KEYS.forEach((key) => {
+  document.getElementById('proto-en-' + key)?.addEventListener('change', updateDeployHint);
+  document.getElementById('proto-out-' + key)?.addEventListener('change', updateDeployHint);
+  ['proto-s5-host-' + key, 'proto-s5-port-' + key].forEach((id) => {
+    document.getElementById(id)?.addEventListener('input', updateDeployHint);
+  });
+});
+['shared-s5-host', 'shared-s5-port', 'proto-ws-domain', 'proto-port-ws', 'proto-port-reality'].forEach((id) => {
+  document.getElementById(id)?.addEventListener('input', updateDeployHint);
+});
+updateDeployHint();
+
+document.getElementById('smart-deploy-form')?.addEventListener('submit', function onSmartDeploySubmit(e) {
+  if (!validateSmartDeploy(this)) e.preventDefault();
+});
+
+// 部署预设：默认 SSH 密码 & Socks5 落地模板（加密存库，绝不回传明文密码）
+const _deployPresetState = { hasDefaultSshPassword: false, passwordSource: 'none', socks5Templates: [] };
+
+function renderDeployPresetState() {
+  const pill = document.getElementById('deploy-ssh-saved-pill');
+  const passInput = document.getElementById('deploy-ssh-password');
+  const clearBtn = document.getElementById('btn-clear-ssh-preset');
+  const hasPwd = Boolean(_deployPresetState.hasDefaultSshPassword);
+  if (pill) {
+    if (hasPwd) {
+      pill.textContent = _deployPresetState.passwordSource === 'env' ? '✓ 已配置环境变量密码' : '✓ 已加密保存默认密码';
+      pill.classList.remove('is-empty');
+    } else {
+      pill.textContent = '未保存默认密码';
+      pill.classList.add('is-empty');
+    }
+  }
+  if (passInput) {
+    passInput.placeholder = hasPwd ? '留空使用已保存默认密码' : '请输入 SSH 密码';
+  }
+  if (clearBtn) {
+    clearBtn.classList.toggle('hidden', !(hasPwd && _deployPresetState.passwordSource === 'db'));
+  }
+
+  const sel = document.getElementById('shared-s5-template-sel');
+  const delBtn = document.getElementById('btn-delete-s5-tpl');
+  const tplIdInput = document.getElementById('shared-s5-template-id');
+  if (!sel) return;
+  const currentId = tplIdInput?.value || sel.value || '';
+  sel.innerHTML = '';
+  const emptyOpt = document.createElement('option');
+  emptyOpt.value = '';
+  emptyOpt.textContent = _deployPresetState.socks5Templates.length
+    ? `选择已保存落地模板（${_deployPresetState.socks5Templates.length}）…`
+    : '暂无已保存模板，填写下方后点击保存';
+  sel.appendChild(emptyOpt);
+  for (const tpl of _deployPresetState.socks5Templates) {
+    const opt = document.createElement('option');
+    opt.value = tpl.id;
+    opt.textContent = `${tpl.name} (${tpl.host}:${tpl.port}${tpl.hasPass ? ' · 含密码' : ''})`;
+    sel.appendChild(opt);
+  }
+  const stillExists = _deployPresetState.socks5Templates.some(t => t.id === currentId);
+  sel.value = stillExists ? currentId : '';
+  if (tplIdInput && !stillExists) tplIdInput.value = '';
+  if (delBtn) delBtn.classList.toggle('hidden', !stillExists);
+}
+
+async function loadDeployPresets() {
+  try {
+    const res = await fetch('/admin/api/nodes/deploy-presets', { headers: { Accept: 'application/json' } });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data.ok) return;
+    _deployPresetState.hasDefaultSshPassword = Boolean(data.hasDefaultSshPassword);
+    _deployPresetState.passwordSource = data.passwordSource || 'none';
+    _deployPresetState.socks5Templates = Array.isArray(data.socks5Templates) ? data.socks5Templates : [];
+    renderDeployPresetState();
+  } catch (_) {}
+}
+
+document.getElementById('btn-save-ssh-preset')?.addEventListener('click', async () => {
+  const input = document.getElementById('deploy-ssh-password');
+  const password = String(input?.value || '');
+  if (!password) { toast('请先在输入框填写要保存的 SSH 密码', 2400, 'error'); input?.focus(); return; }
+  const res = await fetch('/admin/api/nodes/deploy-presets/ssh-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '', Accept: 'application/json' },
+    body: JSON.stringify({ password }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.ok && data.ok) {
+    _deployPresetState.hasDefaultSshPassword = Boolean(data.hasDefaultSshPassword);
+    _deployPresetState.passwordSource = data.passwordSource || 'db';
+    if (input) input.value = '';
+    renderDeployPresetState();
+    toast('✅ 默认 SSH 密码已加密保存', 2200);
+  } else {
+    toast('❌ ' + (data.error || '保存失败'), 2600, 'error');
+  }
+});
+
+document.getElementById('btn-clear-ssh-preset')?.addEventListener('click', async () => {
+  const res = await fetch('/admin/api/nodes/deploy-presets/ssh-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '', Accept: 'application/json' },
+    body: JSON.stringify({ clear: true }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.ok && data.ok) {
+    _deployPresetState.hasDefaultSshPassword = Boolean(data.hasDefaultSshPassword);
+    _deployPresetState.passwordSource = data.passwordSource || 'none';
+    renderDeployPresetState();
+    toast('✅ 已清除已保存默认密码', 2200);
+  } else {
+    toast('❌ ' + (data.error || '清除失败'), 2600, 'error');
+  }
+});
+
+document.getElementById('shared-s5-template-sel')?.addEventListener('change', (e) => {
+  const id = String(e.target.value || '');
+  const tplIdInput = document.getElementById('shared-s5-template-id');
+  const delBtn = document.getElementById('btn-delete-s5-tpl');
+  const hostInput = document.getElementById('shared-s5-host');
+  const portInput = document.getElementById('shared-s5-port');
+  const userInput = document.getElementById('shared-s5-user');
+  const passInput = document.getElementById('shared-s5-pass');
+  const nameInput = document.getElementById('shared-s5-tpl-name');
+  const tpl = _deployPresetState.socks5Templates.find(t => t.id === id);
+  if (tplIdInput) tplIdInput.value = tpl ? tpl.id : '';
+  if (delBtn) delBtn.classList.toggle('hidden', !tpl);
+  if (tpl) {
+    if (hostInput) hostInput.value = tpl.host;
+    if (portInput) portInput.value = tpl.port;
+    if (userInput) userInput.value = tpl.user || '';
+    if (passInput) {
+      passInput.value = '';
+      passInput.placeholder = tpl.hasPass ? '留空沿用模板已保存密码' : '无认证可留空';
+    }
+    if (nameInput) nameInput.value = tpl.name;
+    updateDeployHint();
+  } else if (passInput) {
+    passInput.placeholder = '无认证可留空';
+  }
+});
+
+document.getElementById('btn-save-s5-tpl')?.addEventListener('click', async () => {
+  const host = (document.getElementById('shared-s5-host')?.value || '').trim();
+  const port = parseInt(document.getElementById('shared-s5-port')?.value || '1080', 10) || 1080;
+  const user = (document.getElementById('shared-s5-user')?.value || '').trim();
+  const pass = document.getElementById('shared-s5-pass')?.value || '';
+  const name = (document.getElementById('shared-s5-tpl-name')?.value || '').trim() || `${host}:${port}`;
+  const id = document.getElementById('shared-s5-template-id')?.value || '';
+  if (!host) { toast('请先填写 Socks5 地址', 2200, 'error'); document.getElementById('shared-s5-host')?.focus(); return; }
+  const res = await fetch('/admin/api/nodes/deploy-presets/socks5', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '', Accept: 'application/json' },
+    body: JSON.stringify({ id, name, host, port, user, pass }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.ok && data.ok) {
+    _deployPresetState.socks5Templates = Array.isArray(data.socks5Templates) ? data.socks5Templates : [];
+    const tplIdInput = document.getElementById('shared-s5-template-id');
+    if (tplIdInput && data.template?.id) tplIdInput.value = data.template.id;
+    const passInput = document.getElementById('shared-s5-pass');
+    if (passInput && data.template?.hasPass) {
+      passInput.value = '';
+      passInput.placeholder = '留空沿用模板已保存密码';
+    }
+    renderDeployPresetState();
+    toast('✅ 落地模板已加密保存', 2200);
+  } else {
+    toast('❌ ' + (data.error || '保存失败'), 2600, 'error');
+  }
+});
+
+document.getElementById('btn-delete-s5-tpl')?.addEventListener('click', async () => {
+  const id = document.getElementById('shared-s5-template-id')?.value || '';
+  if (!id) return;
+  const res = await fetch('/admin/api/nodes/deploy-presets/socks5/' + encodeURIComponent(id), {
+    method: 'DELETE',
+    headers: { 'X-CSRF-Token': window._csrf || '', Accept: 'application/json' },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.ok && data.ok) {
+    _deployPresetState.socks5Templates = Array.isArray(data.socks5Templates) ? data.socks5Templates : [];
+    const tplIdInput = document.getElementById('shared-s5-template-id');
+    if (tplIdInput) tplIdInput.value = '';
+    const passInput = document.getElementById('shared-s5-pass');
+    if (passInput) passInput.placeholder = '无认证可留空';
+    renderDeployPresetState();
+    toast('✅ 已删除落地模板', 2000);
+  } else {
+    toast('❌ ' + (data.error || '删除失败'), 2600, 'error');
+  }
+});
+
+loadDeployPresets();
+
+document.getElementById('node-edit-backdrop')?.addEventListener('click', closeNodeEditModal);
+document.querySelectorAll('.js-close-node-edit').forEach((btn) => {
+  btn.addEventListener('click', closeNodeEditModal);
+});
+
+document.getElementById('node-edit-form')?.addEventListener('submit', function onNodeEditSubmit(e) {
+  e.preventDefault();
+  submitNodeEditAjax(this);
+});
+
+document.getElementById('btn-save-traffic-cap')?.addEventListener('click', async () => {
+  const id = document.getElementById('node-edit-id').value;
+  const cap_tb = parseFloat(document.getElementById('node-edit-cap').value || '0') || 0;
+  const res = await fetch('/admin/api/nodes/' + id + '/traffic-cap', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '' },
+    body: JSON.stringify({ cap_tb })
+  });
+  if (res.ok) {
+    const label = formatCapBadgeText(Math.max(0, cap_tb) * 1099511627776);
+    document.querySelectorAll('[data-cap-badge="' + id + '"]').forEach((el) => {
+      if (label) { el.textContent = label; el.classList.remove('hidden'); }
+      else { el.classList.add('hidden'); }
+    });
+    toast('✅ 流量上限已设置（同机节点已同步）');
+  } else {
+    toast('❌ 设置失败', 3000, 'error');
+  }
+});
+
+// 一键后台静默删除全部未知（失效）节点
+let _deadCleanupPollTimer = null;
+let _wasDeadCleanupRunning = false;
+
+function recomputeNodeToolbarCounts(serverTotal, serverDead) {
+  const domTotal = document.querySelectorAll('tbody [data-node-id]').length;
+  const totalCount = (typeof serverTotal === 'number' && serverTotal >= 0) ? serverTotal : domTotal;
+  const domDead = Array.from(document.querySelectorAll('tbody [data-status-cell]'))
+    .filter((cell) => {
+      const txt = cell.textContent || '';
+      return txt.includes('未知') || txt.includes('离线');
+    }).length;
+  const deadCount = (typeof serverDead === 'number' && serverDead >= 0) ? serverDead : domDead;
+
+  const totalEl = document.getElementById('total-node-count');
+  if (totalEl) totalEl.textContent = String(totalCount);
+
+  const deadEl = document.getElementById('dead-node-count');
+  if (deadEl) {
+    deadEl.textContent = String(deadCount);
+    deadEl.className = deadCount > 0 ? 'text-red-400 font-medium' : 'text-gray-300';
+  }
+
+  const btn = document.getElementById('btn-cleanup-dead-nodes');
+  if (btn) {
+    btn.dataset.deadCount = String(deadCount);
+    if (!_wasDeadCleanupRunning) {
+      btn.textContent = '🗑️ 一键删除全部失效节点 (' + deadCount + ')';
+      if (deadCount <= 0) {
+        btn.disabled = true;
+        btn.style.opacity = '0.45';
+        btn.style.cursor = 'not-allowed';
+      } else {
+        btn.disabled = false;
+        btn.style.opacity = '';
+        btn.style.cursor = '';
+      }
+    }
+  }
+}
+
+function removeDeletedNodesFromDom(deletedIds) {
+  if (!Array.isArray(deletedIds) || deletedIds.length === 0) return;
+  let removedAny = false;
+  deletedIds.forEach((id) => {
+    const els = document.querySelectorAll('[data-node-id="' + id + '"]');
+    if (els.length > 0) {
+      els.forEach((el) => el.remove());
+      removedAny = true;
+    }
+  });
+  if (removedAny) recomputeNodeToolbarCounts();
+}
+
+function applyDeadCleanupUi(status) {
+  const btn = document.getElementById('btn-cleanup-dead-nodes');
+  const statusEl = document.getElementById('dead-cleanup-status');
+  if (!status) return;
+
+  removeDeletedNodesFromDom(status.deletedIds);
+
+  if (status.running) {
+    _wasDeadCleanupRunning = true;
+    if (statusEl) {
+      const cur = status.currentNodeName ? ': ' + status.currentNodeName : '';
+      statusEl.textContent = '⏳ 后台静默清理中 (' + status.processedNodes + '/' + status.totalNodes + ')' + cur;
+      statusEl.classList.remove('hidden');
+    }
+    if (btn) {
+      btn.disabled = true;
+      btn.style.opacity = '0.65';
+      btn.style.cursor = 'not-allowed';
+      btn.textContent = '⏳ 后台清理中 (' + status.processedNodes + '/' + status.totalNodes + ')...';
+    }
+    if (!_deadCleanupPollTimer) {
+      _deadCleanupPollTimer = setTimeout(() => {
+        _deadCleanupPollTimer = null;
+        pollDeadCleanupStatus();
+      }, 3000);
+    }
+  } else {
+    if (_wasDeadCleanupRunning) {
+      _wasDeadCleanupRunning = false;
+      if (status.error) {
+        toast('⚠️ 后台清理部分完成：已删除 ' + (status.deletedNodes || 0) + ' 个节点（' + status.error + '）', 4000, 'warning');
+      } else {
+        toast('✅ 后台静默清理完成，已删除 ' + (status.deletedNodes || 0) + ' 个失效节点', 3500);
+      }
+    }
+    if (statusEl) {
+      statusEl.textContent = '';
+      statusEl.classList.add('hidden');
+    }
+    if (btn) {
+      const deadCount = parseInt(btn.dataset.deadCount || '0', 10) || 0;
+      btn.textContent = '🗑️ 一键删除全部失效节点 (' + deadCount + ')';
+      if (deadCount <= 0) {
+        btn.disabled = true;
+        btn.style.opacity = '0.45';
+        btn.style.cursor = 'not-allowed';
+      } else {
+        btn.disabled = false;
+        btn.style.opacity = '';
+        btn.style.cursor = '';
+      }
+    }
+  }
+}
+
+async function pollDeadCleanupStatus() {
+  try {
+    const res = await fetch('/admin/api/nodes/cleanup-dead/status', { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json().catch(() => null);
+    if (data && data.ok && data.status) {
+      applyDeadCleanupUi(data.status);
+    }
+  } catch (_) {}
+}
+
+document.getElementById('btn-cleanup-dead-nodes')?.addEventListener('click', async function onCleanupDeadNodes() {
+  const deadCount = parseInt(this.dataset.deadCount || '0', 10) || 0;
+  if (deadCount <= 0) {
+    toast('当前没有离线或未知状态的失效节点', 2500, 'info');
+    return;
+  }
+  const deadPreview = Array.from(document.querySelectorAll('tbody tr[data-node-id]'))
+    .filter((tr) => {
+      const statusTxt = tr.querySelector('[data-status-cell]')?.textContent || '';
+      return statusTxt.includes('未知') || statusTxt.includes('离线');
+    })
+    .map((tr) => {
+      const name = (tr.querySelector('[data-node-name]')?.textContent || tr.querySelector('td')?.textContent || '').trim().split('\n')[0].trim();
+      const statusTxt = (tr.querySelector('[data-status-cell]')?.textContent || '').replace(/\s+/g, ' ').trim();
+      return '• ' + name + '（' + statusTxt + '）';
+    });
+  const listText = deadPreview.length > 0
+    ? '\n\n将删除以下节点：\n' + deadPreview.slice(0, 12).join('\n') + (deadPreview.length > 12 ? '\n…等共 ' + deadPreview.length + ' 个' : '')
+    : '';
+  const ok = await _confirm(
+    '确定在后台删除全部 ' + deadCount + ' 个离线/未知（失效）节点吗？' + listText + '\n\n清理将在后台分批执行，不会阻塞面板和在线节点使用。'
+  );
+  if (!ok) return;
+
+  this.disabled = true;
+  this.style.opacity = '0.65';
+  try {
+    const res = await fetch('/admin/api/nodes/cleanup-dead', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '' },
+      body: JSON.stringify({})
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      toast('❌ ' + (data.error || '启动清理失败'), 3000, 'error');
+      this.disabled = false;
+      this.style.opacity = '';
+      return;
+    }
+    if (data.started) {
+      toast('✅ 已在后台静默清理 ' + data.count + ' 个失效节点，您可继续其他操作', 3500);
+    } else if (data.alreadyRunning) {
+      toast('⏳ 后台已有清理任务正在执行', 2500, 'info');
+    } else {
+      toast(data.message || '当前没有未知状态的失效节点', 2500, 'info');
+    }
+    if (data.status) applyDeadCleanupUi(data.status);
+  } catch (_) {
+    toast('❌ 网络错误', 3000, 'error');
+    this.disabled = false;
+    this.style.opacity = '';
+  }
+});
+
+function renderNodeStatusCell(cell, info, isDesktop) {
+  const remark = String(info?.remark || '');
+  const isActive = !!info?.isActive;
+  let dotClass = 'inline-block w-2.5 h-2.5 rounded-full bg-gray-500';
+  let labelClass = 'text-xs text-gray-500';
+  let labelText = '未知';
+  let titleText = '';
+
+  if (remark.includes('被墙')) {
+    dotClass = 'inline-block w-2.5 h-2.5 rounded-full bg-red-500 shadow-[0_0_6px_rgba(239,68,68,0.6)]';
+    labelClass = 'text-xs text-red-400';
+    labelText = '🧱 被墙';
+    titleText = remark;
+  } else if (remark.includes('离线')) {
+    dotClass = 'inline-block w-2.5 h-2.5 rounded-full bg-red-500 shadow-[0_0_6px_rgba(239,68,68,0.6)]';
+    labelClass = 'text-xs text-red-400';
+    labelText = '离线';
+    titleText = remark;
+  } else if (remark.includes('部署中')) {
+    dotClass = 'inline-block w-2.5 h-2.5 rounded-full bg-yellow-400 shadow-[0_0_6px_rgba(250,204,21,0.6)]';
+    labelClass = 'text-xs text-yellow-400';
+    labelText = '部署中';
+  } else if (isActive) {
+    dotClass = 'inline-block w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.6)]';
+    labelClass = 'text-xs text-emerald-400';
+    labelText = '在线';
+  }
+
+  const wrap = document.createElement('div');
+  wrap.className = 'flex items-center gap-1.5';
+  const dot = document.createElement('span');
+  dot.className = dotClass;
+  const label = document.createElement('span');
+  label.className = labelClass;
+  label.textContent = labelText;
+  if (titleText && isDesktop) label.title = titleText;
+  wrap.appendChild(dot);
+  wrap.appendChild(label);
+
+  if (isDesktop && remark && !['被墙', '离线', '部署中'].some((k) => remark.includes(k))) {
+    const extra = document.createElement('span');
+    extra.className = 'text-xs text-gray-500';
+    extra.title = remark;
+    extra.textContent = '(' + remark.substring(0, 15) + ')';
+    wrap.appendChild(extra);
+  }
+
+  cell.textContent = '';
+  if (isDesktop) {
+    cell.appendChild(wrap);
+  } else {
+    cell.appendChild(dot);
+    cell.appendChild(label);
+  }
+}
+
+async function refreshAdminNodesOnlineStatus() {
+  const panel = document.querySelector('.tab-panel[data-tab="nodes"]');
+  if (!panel || !panel.classList.contains('active') || document.hidden) return;
+  try {
+    const res = await fetch('/admin/api/nodes/online-status', { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data || !data.ok || !data.nodes) return;
+
+    const totalOnlineStr = String(data.totalOnline || 0);
+    const totalOnlineEl = document.getElementById('admin-total-online-count');
+    if (totalOnlineEl) totalOnlineEl.textContent = totalOnlineStr;
+    const totalOnlineKpi = document.getElementById('admin-total-online-kpi');
+    if (totalOnlineKpi) totalOnlineKpi.textContent = totalOnlineStr;
+
+    Object.entries(data.nodes).forEach(([id, info]) => {
+      const onlineCount = Number(info?.online || 0);
+      const userNames = Array.isArray(info?.users) ? info.users.filter(Boolean) : [];
+      const userTitle = userNames.length > 0
+        ? ('在线: ' + userNames.join(', ') + (onlineCount > userNames.length ? ` 等 ${onlineCount} 人` : ''))
+        : '当前无活跃用户';
+      document.querySelectorAll('[data-online-cell="' + id + '"]').forEach((el) => {
+        el.textContent = onlineCount + ' 人';
+        el.title = userTitle;
+        const isBlock = el.classList.contains('block');
+        el.className = (isBlock ? 'block mt-0.5 text-xs ' : 'text-xs ') + (onlineCount > 0 ? 'text-emerald-400' : 'text-gray-500');
+      });
+
+      document.querySelectorAll('[data-agent-cell="' + id + '"]').forEach((el) => {
+        el.textContent = '';
+        const dot = document.createElement('span');
+        dot.className = info?.agentOnline
+          ? 'inline-block w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.6)]'
+          : 'inline-block w-2.5 h-2.5 rounded-full bg-gray-600';
+        dot.title = info?.agentOnline ? 'Agent 在线' : 'Agent 离线';
+        el.appendChild(dot);
+      });
+
+      document.querySelectorAll('[data-status-cell="' + id + '"]').forEach((el) => {
+        renderNodeStatusCell(el, info, el.tagName === 'TD');
+      });
+
+      document.querySelectorAll('[data-last-check-cell="' + id + '"]').forEach((el) => {
+        el.textContent = info?.lastCheck || '-';
+      });
+    });
+    recomputeNodeToolbarCounts(data.totalNodes, data.deadCount);
+  } catch (_) { /* 忽略轮询失败 */ }
+}
+
+pollDeadCleanupStatus();
+setInterval(refreshAdminNodesOnlineStatus, 10000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) refreshAdminNodesOnlineStatus();
+});
+</script>

@@ -1,0 +1,743 @@
+<%- include('partials/head', { title: '商品兑换' }) %>
+
+  <style nonce="<%= nonce %>">
+    .shop-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+      align-items: stretch;
+    }
+    @media (max-width: 1024px) {
+      .shop-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 640px) {
+      .shop-grid { grid-template-columns: 1fr; gap: 10px; }
+      .shop-item-card { padding: 15px; }
+      .shop-order-row { flex-direction: column; align-items: stretch; gap: 8px; }
+    }
+    .shop-item-card {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 20px;
+      box-shadow: 0 10px 26px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    }
+    .shop-item-icon {
+      width: 48px;
+      height: 48px;
+      border-radius: 15px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 22px;
+      background: rgba(255, 255, 255, 0.82);
+      border: 1px solid rgba(255, 255, 255, 0.95);
+      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06);
+      flex-shrink: 0;
+      padding: 4px;
+    }
+    .shop-item-icon.dew {
+      background: linear-gradient(155deg, rgba(232, 249, 245, 0.96), rgba(208, 238, 233, 0.72));
+    }
+    .shop-item-icon.lotus {
+      background: linear-gradient(155deg, rgba(255, 251, 238, 0.98), rgba(247, 232, 198, 0.72));
+    }
+    .shop-item-icon.invite {
+      background: linear-gradient(155deg, rgba(238, 243, 255, 0.96), rgba(214, 224, 245, 0.72));
+    }
+    .shop-item-icon.muse {
+      background: linear-gradient(155deg, rgba(244, 241, 255, 0.96), rgba(224, 221, 247, 0.72));
+    }
+    .shop-item-icon.cloudflare {
+      background: linear-gradient(155deg, rgba(255, 246, 236, 0.98), rgba(249, 226, 200, 0.74));
+    }
+    .shop-item-icon.ppua {
+      background: linear-gradient(155deg, rgba(235, 249, 250, 0.96), rgba(206, 236, 239, 0.74));
+    }
+    .shop-item-icon img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      filter: drop-shadow(0 2px 4px rgba(34, 56, 54, 0.14));
+    }
+    .shop-kpi-icon {
+      width: 17px;
+      height: 17px;
+      object-fit: contain;
+      display: inline-block;
+      vertical-align: -3px;
+      margin-right: 3px;
+    }
+    .shop-qty-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.72);
+      border: 1px solid var(--vp-border-subtle);
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .shop-qty-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 999px;
+      border: none;
+      background: rgba(29, 29, 31, 0.06);
+      color: #1d1d1f;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 0.14s ease;
+    }
+    .shop-qty-btn:hover:not(:disabled) { background: rgba(29, 29, 31, 0.12); }
+    .shop-qty-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .shop-qty-val {
+      min-width: 28px;
+      text-align: center;
+      font-size: 13px;
+      font-weight: 700;
+      color: #1d1d1f;
+      font-variant-numeric: tabular-nums;
+    }
+    .shop-item-card .vp-btn-primary {
+      font-variant-numeric: tabular-nums;
+      transform: none;
+    }
+    .shop-item-card .vp-btn-primary:hover {
+      transform: none;
+    }
+    .shop-item-card .vp-btn-primary:active {
+      transform: scale(0.99);
+    }
+    .shop-price {
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: #1d1d1f;
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .shop-price-orig {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--vp-text-faint);
+      text-decoration: line-through;
+    }
+    .shop-discount-tag {
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: linear-gradient(135deg, rgba(254, 243, 199, 0.96), rgba(253, 230, 138, 0.72));
+      color: #92400e;
+      border: 1px solid rgba(180, 83, 9, 0.24);
+      white-space: nowrap;
+      vertical-align: middle;
+    }
+    .shop-meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .shop-order-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 12px 14px;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.66);
+      border: 1px solid var(--vp-border-subtle);
+    }
+    .shop-code-box {
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: #15803d;
+      background: rgba(22, 163, 74, 0.08);
+      border: 1px solid rgba(22, 163, 74, 0.16);
+      padding: 4px 10px;
+      border-radius: 10px;
+      word-break: break-all;
+    }
+    .shop-cdk-preview {
+      font-size: 12px;
+      font-weight: 500;
+      color: #1d1d1f;
+      background: rgba(29, 29, 31, 0.045);
+      border: 1px solid rgba(29, 29, 31, 0.1);
+      padding: 4px 10px;
+      border-radius: 10px;
+      max-width: 220px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .shop-cdk-detail {
+      margin: 0;
+      font-size: 12.5px;
+      font-weight: 500;
+      line-height: 1.65;
+      letter-spacing: normal;
+      color: #1d1d1f;
+      background: rgba(29, 29, 31, 0.035);
+      border: 1px solid rgba(29, 29, 31, 0.09);
+      border-radius: 12px;
+      padding: 10px 12px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      text-align: left;
+      max-height: 46vh;
+      overflow-y: auto;
+    }
+  </style>
+
+  <!-- 悬浮胶囊顶栏（Vision Pearl · 02 Bento） -->
+  <div class="vp-topbar">
+    <nav class="vp-topbar-inner">
+      <a href="/" class="vp-brand">
+        <img src="/favicon.svg?v=20261225-logo5" alt="Logo" class="vp-brand-logo-img">
+        <span class="hidden sm:inline">小姨子的诱惑</span>
+        <% if (userGroup && userGroup.badge) { %>
+          <span class="vp-badge vp-badge-neutral"><%= userGroup.badge %> <%= userGroup.name %></span>
+        <% } %>
+      </a>
+
+      <div class="vp-segmented">
+        <a href="/">总览</a>
+        <a href="/monitor">状态</a>
+        <a href="/shop" class="active">商品</a>
+        <a href="/settings">设置</a>
+      </div>
+
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <form method="POST" action="/auth/logout" style="display:inline;margin:0">
+          <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+          <button type="submit" class="vp-btn vp-btn-sm">退出</button>
+        </form>
+      </div>
+    </nav>
+  </div>
+
+  <main class="vp-shell">
+    <!-- 顶部标题 + 资产 Bento 概览条 -->
+    <div class="vp-card">
+      <h1 style="margin:0;font-size:19px;font-weight:700;letter-spacing:-0.02em;color:#1d1d1f">流量商品兑换中心</h1>
+      <p style="margin:4px 0 0;font-size:12.5px;color:var(--vp-text-faint)">使用可用流量兑换农场种子、邀请码及更多即将上线的虚拟商品</p>
+    </div>
+
+    <section class="vp-kpi-grid-4">
+      <div class="vp-card" style="padding:16px 18px">
+        <div style="font-size:12px;color:var(--vp-text-faint)">当前剩余可用流量</div>
+        <div id="shop-stat-remaining" class="vp-mono" style="font-size:24px;font-weight:700;letter-spacing:-0.03em;margin-top:6px;color:#1d1d1f">
+          <%= isInfinite ? '∞' : formatBytes(remainingBytes) %>
+        </div>
+      </div>
+      <div class="vp-card" style="padding:16px 18px">
+        <div style="font-size:12px;color:var(--vp-text-faint)"><img src="/img/farm/icon_dew_seed.png?v=1" alt="" class="shop-kpi-icon">青莲种子 (8h)</div>
+        <div class="vp-mono" style="font-size:24px;font-weight:700;letter-spacing:-0.03em;margin-top:6px;color:#15803d">
+          <span id="shop-stat-dew"><%= seedBag.dew_lotus || 0 %></span> <span style="font-size:13px;font-weight:500;color:var(--vp-text-faint)">颗</span>
+        </div>
+      </div>
+      <div class="vp-card" style="padding:16px 18px">
+        <div style="font-size:12px;color:var(--vp-text-faint)"><img src="/img/farm/icon_lotus_seed.png?v=1" alt="" class="shop-kpi-icon">宝莲种子 (20h)</div>
+        <div class="vp-mono" style="font-size:24px;font-weight:700;letter-spacing:-0.03em;margin-top:6px;color:#b45309">
+          <span id="shop-stat-lotus"><%= seedBag.lotus || 0 %></span> <span style="font-size:13px;font-weight:500;color:var(--vp-text-faint)">颗</span>
+        </div>
+      </div>
+      <div class="vp-card" style="padding:16px 18px">
+        <div style="font-size:12px;color:var(--vp-text-faint)">累计兑换订单</div>
+        <div class="vp-mono" style="font-size:24px;font-weight:700;letter-spacing:-0.03em;margin-top:6px;color:#1d1d1f">
+          <span id="shop-stat-orders"><%= orderCount || 0 %></span> <span style="font-size:13px;font-weight:500;color:var(--vp-text-faint)">单</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 全部商品标题 -->
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+      <h2 style="margin:0;font-size:15.5px;font-weight:700;color:#1d1d1f">全部商品</h2>
+      <span style="font-size:12px;color:var(--vp-text-faint)">兑换后立即生效 · SVIP 享 <strong style="color:#4338ca">9折</strong> · SSVIP 享 <strong style="color:#92400e">8折</strong></span>
+    </div>
+
+    <!-- 商品网格 -->
+    <section id="shop-items-grid" class="shop-grid"></section>
+
+    <!-- 兑换记录（分页） -->
+    <section class="vp-card">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px">
+        <div>
+          <h2 style="margin:0;font-size:15px;font-weight:600;color:#1d1d1f">🧾 我的兑换记录</h2>
+          <p style="margin:2px 0 0;font-size:12px;color:var(--vp-text-faint)">展示种子、邀请码、卡密及人工发货订单状态</p>
+        </div>
+        <button type="button" id="btn-refresh-orders" class="vp-btn vp-btn-sm">刷新记录</button>
+      </div>
+      <div id="shop-orders-list" style="display:flex;flex-direction:column;gap:8px">
+        <div style="font-size:13px;color:var(--vp-text-faint);text-align:center;padding:18px">加载中...</div>
+      </div>
+      <div id="shop-orders-pager" style="display:flex;align-items:center;justify-content:center;gap:10px;margin-top:14px"></div>
+    </section>
+  </main>
+
+  <!-- 兑换结果 / 订单详情弹窗 -->
+  <div id="shop-result-modal" class="fixed inset-0 z-50 hidden items-center justify-center backdrop-blur-sm" style="background:rgba(15,23,42,0.28);padding:16px">
+    <div class="vp-modal-card rounded-3xl p-6 w-full max-w-md" style="max-height:86vh;display:flex;flex-direction:column;overflow:hidden">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;flex-shrink:0">
+        <h3 id="shop-res-title" style="margin:0;font-size:16px;font-weight:700;color:#1d1d1f">兑换成功</h3>
+        <button type="button" id="btn-close-shop-res" class="vp-btn vp-btn-ghost vp-btn-sm">✕</button>
+      </div>
+      <div id="shop-res-body" style="font-size:13px;line-height:1.65;color:var(--vp-text-2);margin-bottom:16px;overflow-y:auto;flex:1 1 auto;min-height:0"></div>
+      <div id="shop-res-actions" style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;flex-shrink:0">
+        <button type="button" id="btn-ok-shop-res" class="vp-btn vp-btn-primary vp-btn-sm">知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <script nonce="<%= nonce %>">
+    <% const _escJson = (v) => JSON.stringify(v).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029'); %>
+    const CSRF = <%- _escJson(typeof csrfToken !== 'undefined' ? csrfToken : '') %>;
+    let shopState = {
+      items: <%- _escJson(items || []) %>,
+      remainingBytes: <%- _escJson(remainingBytes) %>,
+      isInfinite: <%- _escJson(!!isInfinite) %>,
+      seedBag: <%- _escJson(seedBag || { dew_lotus: 0, lotus: 0 }) %>,
+      orderCount: <%- _escJson(orderCount || 0) %>,
+    };
+    const qtyMap = {};
+    const orderCache = new Map();
+    let ordersPage = 1;
+    let purchasing = false;
+
+    function formatCdkText(raw) {
+      const s = String(raw ?? '');
+      if (!s.includes('||')) return s;
+      return s.split(/\s*\|\|\s*/).map(part => part.trim()).filter(Boolean).join('\n');
+    }
+
+    function esc(s) {
+      if (s == null) return '';
+      return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+    }
+    function fmtBytes(b) {
+      if (b < 0) return '∞';
+      if (b <= 0) return '0 B';
+      const u = ['B','KB','MB','GB','TB'];
+      const i = Math.min(Math.floor(Math.log(b) / Math.log(1024)), u.length - 1);
+      return (b / Math.pow(1024, i)).toFixed(i > 0 ? 2 : 0) + ' ' + u[i];
+    }
+    function fmtShTime(isoLike) {
+      if (!isoLike) return '';
+      const raw = String(isoLike);
+      const d = raw.includes('T') ? new Date(raw) : new Date(raw.replace(' ', 'T') + 'Z');
+      if (Number.isNaN(d.getTime())) return raw;
+      return new Intl.DateTimeFormat('zh-CN', {
+        timeZone: 'Asia/Shanghai',
+        year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', hour12: false,
+      }).format(d);
+    }
+    function fmtCountdown(ms) {
+      if (ms <= 0) return '即将解锁';
+      const s = Math.floor(ms / 1000);
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      if (h > 0) return `${h}小时${m}分`;
+      return `${Math.max(1, m)}分钟`;
+    }
+    function blockText(item) {
+      if (item.blockReason === 'invite_disabled') return '邀请注册已关闭';
+      if (item.blockReason === 'out_of_stock') return '暂已售罄';
+      if (item.blockReason === 'daily_limit') return '今日已达限购';
+      if (item.blockReason === 'total_limit') return '已达累计限购';
+      if (item.blockReason === 'insufficient_traffic') return '剩余流量不足';
+      if (item.blockReason === 'infinite_unsupported') return '无限配额不支持';
+      if (item.blockReason === 'disabled') return '暂未开放';
+      if (item.blockReason === 'user_restricted') return '账号受限';
+      return '立即兑换';
+    }
+
+    function updateStats() {
+      const rem = document.getElementById('shop-stat-remaining');
+      if (rem) rem.textContent = shopState.isInfinite ? '∞' : fmtBytes(shopState.remainingBytes);
+      const dew = document.getElementById('shop-stat-dew');
+      if (dew) dew.textContent = shopState.seedBag?.dew_lotus ?? 0;
+      const lotus = document.getElementById('shop-stat-lotus');
+      if (lotus) lotus.textContent = shopState.seedBag?.lotus ?? 0;
+      const oc = document.getElementById('shop-stat-orders');
+      if (oc) oc.textContent = shopState.orderCount ?? 0;
+    }
+
+    function computeBuyState(item) {
+      const maxQty = Math.max(1, Number(item.maxQty) || 1);
+      const curQty = Math.min(maxQty, Math.max(1, qtyMap[item.id] || 1));
+      qtyMap[item.id] = curQty;
+      const unit = Number(item.priceGb) || 0;
+      const total = Math.round(unit * curQty * 100) / 100;
+      const canAfford = total === 0 || (!shopState.isInfinite && shopState.remainingBytes >= Math.round(total * 1073741824));
+      const disabled = !item.canBuy || !canAfford || purchasing;
+      const label = item.canBuy
+        ? (total === 0 ? '免费生成' : (canAfford ? `兑换 (-${total} GB)` : '剩余流量不足'))
+        : blockText(item);
+      return { maxQty, curQty, unit, total, canAfford, disabled, label };
+    }
+
+    function syncCardInPlace(itemId) {
+      const item = (shopState.items || []).find(x => x.id === itemId);
+      if (!item) return;
+      const card = document.querySelector(`[data-card-id="${CSS.escape(itemId)}"]`);
+      if (!card) return;
+      const st = computeBuyState(item);
+      const valEl = card.querySelector('[data-qty-val]');
+      if (valEl) valEl.textContent = String(st.curQty);
+      const minusBtn = card.querySelector('[data-delta="-1"]');
+      if (minusBtn) minusBtn.disabled = st.curQty <= 1;
+      const plusBtn = card.querySelector('[data-delta="1"]');
+      if (plusBtn) plusBtn.disabled = st.curQty >= st.maxQty;
+      const buyBtn = card.querySelector('[data-buy-id]');
+      if (buyBtn) {
+        buyBtn.disabled = st.disabled;
+        buyBtn.textContent = st.label;
+      }
+    }
+
+    function syncAllCardsInPlace() {
+      (shopState.items || []).forEach(item => syncCardInPlace(item.id));
+    }
+
+    function renderItems() {
+      const grid = document.getElementById('shop-items-grid');
+      if (!grid) return;
+      const list = shopState.items || [];
+      if (list.length === 0) {
+        grid.innerHTML = '<div class="vp-card" style="grid-column:1/-1;text-align:center;color:var(--vp-text-faint);font-size:13px;padding:34px">暂未上架商品，敬请期待～</div>';
+        return;
+      }
+
+      grid.innerHTML = list.map(item => {
+        const st = computeBuyState(item);
+        const stockText = item.availableStock < 0 ? '库存充足' : (item.availableStock === 0 ? '已售罄' : `余 ${item.availableStock}`);
+        const stockClass = item.availableStock === 0 ? 'vp-badge-danger' : 'vp-badge-neutral';
+        const limitText = item.dailyLimit > 0 ? `每日限 ${item.dailyLimit}` : (item.totalLimit > 0 ? `累计限 ${item.totalLimit}` : '不限购');
+
+        const ownedBadge = item.ownedCount != null
+          ? `<span class="vp-badge vp-badge-info">已有 ${item.ownedCount} 颗</span>`
+          : '';
+        const stepper = st.maxQty > 1
+          ? `<div class="shop-qty-wrap">
+               <button type="button" class="shop-qty-btn" data-qty-step="${esc(item.id)}" data-delta="-1" ${st.curQty <= 1 ? 'disabled' : ''}>−</button>
+               <span class="shop-qty-val vp-mono" data-qty-val>${st.curQty}</span>
+               <button type="button" class="shop-qty-btn" data-qty-step="${esc(item.id)}" data-delta="1" ${st.curQty >= st.maxQty ? 'disabled' : ''}>+</button>
+             </div>`
+          : '';
+
+        const isDewSeed = item.type === 'farm_seed' && item.config && item.config.cropId === 'dew_lotus';
+        const isLotusSeed = item.type === 'farm_seed' && item.config && item.config.cropId === 'lotus';
+        const isInvitePass = item.type === 'invite_code';
+        const isMuseAccount = item.id === 'muse-account' || /muse\.ai|muse账号/i.test(String(item.name || '').replace(/\s+/g, ''));
+        const isCloudflareAccount = item.id === 'cloudflare-account' || /cloudflare|cf账号|cf绑卡/i.test(String(item.name || '').replace(/\s+/g, ''));
+        const isPpuaAccount = item.id === 'ppua-account' || /pp\.ua|nic\.ua/i.test(String(item.name || '').replace(/\s+/g, ''));
+        const iconHtml = isDewSeed
+          ? `<div class="shop-item-icon dew"><img src="/img/farm/icon_dew_seed.png?v=1" alt=""></div>`
+          : isLotusSeed
+            ? `<div class="shop-item-icon lotus"><img src="/img/farm/icon_lotus_seed.png?v=1" alt=""></div>`
+            : isInvitePass
+              ? `<div class="shop-item-icon invite"><img src="/img/shop/icon_invite_pass.png?v=1" alt=""></div>`
+              : isMuseAccount
+                ? `<div class="shop-item-icon muse"><img src="/img/shop/icon_muse_account.png?v=1" alt=""></div>`
+                : isCloudflareAccount
+                  ? `<div class="shop-item-icon cloudflare"><img src="/img/shop/icon_cloudflare_account.png?v=1" alt=""></div>`
+                  : isPpuaAccount
+                    ? `<div class="shop-item-icon ppua"><img src="/img/shop/icon_ppua_account.png?v=1" alt=""></div>`
+                    : `<div class="shop-item-icon">${esc(item.icon || '📦')}</div>`;
+
+        return `
+          <article class="vp-card shop-item-card" data-card-id="${esc(item.id)}">
+            <div>
+              <div style="display:flex;align-items:flex-start;gap:12px">
+                ${iconHtml}
+                <div style="min-width:0;flex:1">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                    <h3 style="margin:0;font-size:15.5px;font-weight:700;color:#1d1d1f">${esc(item.name)}</h3>
+                  </div>
+                  <div class="shop-meta-row">
+                    <span class="vp-badge ${stockClass}">${esc(stockText)}</span>
+                    <span class="vp-badge vp-badge-ok">${esc(limitText)}</span>
+                    ${ownedBadge}
+                  </div>
+                </div>
+              </div>
+              <p style="margin:12px 0 0;font-size:12.5px;line-height:1.6;color:var(--vp-text-muted)">${esc(item.description || '')}</p>
+            </div>
+
+            <div style="padding-top:12px;border-top:1px solid var(--vp-border-subtle);display:flex;flex-direction:column;gap:10px">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+                <div class="shop-price vp-mono">${st.unit === 0 ? '免费' : `${st.unit} <small style="font-size:12px;font-weight:600;color:var(--vp-text-faint)">GB / 件</small>${(item.discountRate < 1 && item.basePriceGb > st.unit) ? `<span class="shop-price-orig">${item.basePriceGb}G</span><span class="shop-discount-tag">${esc(item.discountLabel || `${Math.round(item.discountRate * 10)}折`)}</span>` : ''}`}</div>
+                ${stepper}
+              </div>
+              <button type="button" class="vp-btn vp-btn-primary" style="width:100%" data-buy-id="${esc(item.id)}" ${st.disabled ? 'disabled' : ''}>${esc(st.label)}</button>
+            </div>
+          </article>
+        `;
+      }).join('');
+
+      grid.querySelectorAll('[data-qty-step]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.qtyStep;
+          const delta = Number(btn.dataset.delta) || 0;
+          const item = (shopState.items || []).find(x => x.id === id);
+          if (!item) return;
+          const maxQty = Math.max(1, Number(item.maxQty) || 1);
+          qtyMap[id] = Math.min(maxQty, Math.max(1, (qtyMap[id] || 1) + delta));
+          syncCardInPlace(id);
+        });
+      });
+
+      grid.querySelectorAll('[data-buy-id]').forEach(btn => {
+        btn.addEventListener('click', () => handlePurchase(btn.dataset.buyId));
+      });
+    }
+
+    function bindCopyButtons(scope) {
+      scope.querySelectorAll('[data-copy-text]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          navigator.clipboard.writeText(btn.dataset.copyText || '').then(() => toast(btn.dataset.copyMsg || '✅ 已复制'));
+        });
+      });
+      scope.querySelectorAll('[data-copy-link]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const url = window.location.origin + '/auth/email-register?inviteCode=' + encodeURIComponent(btn.dataset.copyLink || '');
+          navigator.clipboard.writeText(url).then(() => toast('✅ 邀请注册链接已复制'));
+        });
+      });
+    }
+
+    function openResultModal(title, htmlContent, actionsHtml) {
+      const m = document.getElementById('shop-result-modal');
+      document.getElementById('shop-res-title').textContent = title;
+      document.getElementById('shop-res-body').innerHTML = htmlContent;
+      const act = document.getElementById('shop-res-actions');
+      act.innerHTML = (actionsHtml || '') + '<button type="button" id="btn-ok-shop-res" class="vp-btn vp-btn-primary vp-btn-sm">知道了</button>';
+      document.getElementById('btn-ok-shop-res')?.addEventListener('click', closeResultModal);
+      bindCopyButtons(m);
+      m.classList.remove('hidden');
+      m.classList.add('flex');
+    }
+    function closeResultModal() {
+      const m = document.getElementById('shop-result-modal');
+      m.classList.remove('flex');
+      m.classList.add('hidden');
+    }
+    document.getElementById('btn-close-shop-res')?.addEventListener('click', closeResultModal);
+    document.getElementById('shop-result-modal')?.addEventListener('click', (e) => {
+      if (e.target.id === 'shop-result-modal') closeResultModal();
+    });
+
+    async function handlePurchase(itemId) {
+      if (purchasing) return;
+      const item = (shopState.items || []).find(x => x.id === itemId);
+      if (!item) return;
+      const qty = Math.max(1, qtyMap[itemId] || 1);
+      const total = Math.round((Number(item.priceGb) || 0) * qty * 100) / 100;
+      const confirmMsg = total > 0
+        ? `确认消耗 ${total} GB 可用流量兑换「${item.name}」× ${qty} 吗？兑换后不可退还。`
+        : `确认免费生成「${item.name}」吗？`;
+      if (!await _confirm(confirmMsg)) return;
+
+      purchasing = true;
+      syncAllCardsInPlace();
+      try {
+        const res = await fetch('/api/shop/purchase', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
+          body: JSON.stringify({ itemId, qty }),
+        });
+        const data = await res.json();
+        if (Array.isArray(data.items)) shopState.items = data.items;
+        if (data.remainingBytes != null) shopState.remainingBytes = data.remainingBytes;
+        if (data.seedBag) shopState.seedBag = data.seedBag;
+        if (data.orderCount != null) shopState.orderCount = data.orderCount;
+
+        if (!data.ok) {
+          toast(data.error || '兑换失败', 3000, 'error');
+          return;
+        }
+
+        const o = data.order || {};
+        const p = o.payload || {};
+        let bodyHtml = `<div>订单号：<span class="vp-mono" style="font-weight:600">${esc(o.orderNo)}</span></div>` +
+          `<div style="margin-top:4px">商品：<strong>${esc(o.itemName)} × ${esc(o.qty)}</strong>` +
+          (o.totalPriceGb > 0 ? `（-${esc(o.totalPriceGb)} GB）` : '（免费）') + '</div>';
+        let actHtml = '';
+
+        if (o.itemType === 'farm_seed') {
+          bodyHtml += `<div class="vp-sub-surface" style="margin-top:12px;padding:12px;text-align:center">已存入农场种子背包 · 当前拥有 <strong>${esc(p.cropEmoji || '')} ${esc(p.cropName || '')} × ${esc(p.seedsNow ?? '')} 颗</strong></div>`;
+          actHtml = '<a href="/farm-game" class="vp-btn vp-btn-sm">🌾 去农场播种</a>';
+        } else if (o.itemType === 'invite_code' && (Array.isArray(p.codes) && p.codes.length || p.code)) {
+          const invCodes = Array.isArray(p.codes) && p.codes.length ? p.codes : [p.code];
+          bodyHtml += `<div class="vp-sub-surface" style="margin-top:12px;padding:12px;display:flex;flex-direction:column;gap:8px">` +
+            invCodes.map(c => `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"><span class="shop-code-box vp-mono" style="font-size:${invCodes.length > 1 ? '13px' : '16px'}">${esc(c)}</span><button type="button" class="vp-btn vp-btn-sm" data-copy-link="${esc(c)}">复制邀请链接</button></div>`).join('') +
+            `</div>`;
+        } else if (o.itemType === 'cdk' && Array.isArray(p.codes)) {
+          bodyHtml += `<div class="vp-sub-surface" style="margin-top:12px;padding:12px;display:flex;flex-direction:column;gap:8px">` +
+            p.codes.map(c => {
+              const formatted = formatCdkText(c);
+              return `<div style="display:flex;flex-direction:column;gap:6px"><pre class="shop-cdk-detail vp-mono">${esc(formatted)}</pre><div style="display:flex;justify-content:flex-end"><button type="button" class="vp-btn vp-btn-sm" data-copy-text="${esc(formatted)}" data-copy-msg="✅ 卡密已复制">复制内容</button></div></div>`;
+            }).join('') +
+            `</div>`;
+        } else if (o.status === 'pending') {
+          bodyHtml += `<div class="vp-sub-surface" style="margin-top:12px;padding:12px">订单已提交，等待管理员人工发货，发货后可在下方「我的兑换记录」中查看。</div>`;
+        }
+
+        openResultModal('🎉 兑换成功', bodyHtml, actHtml);
+        qtyMap[itemId] = 1;
+        loadOrders(1);
+      } catch (_) {
+        toast('网络错误，请稍后重试', 2600, 'error');
+      } finally {
+        purchasing = false;
+        updateStats();
+        renderItems();
+      }
+    }
+
+    function orderStatusBadge(st) {
+      if (st === 'delivered') return '<span class="vp-badge vp-badge-ok">已发货</span>';
+      if (st === 'pending') return '<span class="vp-badge vp-badge-warn">待发货</span>';
+      if (st === 'refunded') return '<span class="vp-badge vp-badge-neutral">已退款</span>';
+      return `<span class="vp-badge vp-badge-neutral">${esc(st)}</span>`;
+    }
+
+    function renderOrderPayload(order) {
+      const p = order.payload || {};
+      if (order.itemType === 'invite_code' && (Array.isArray(order.inviteCodes) && order.inviteCodes.length || p.code)) {
+        const list = Array.isArray(order.inviteCodes) && order.inviteCodes.length
+          ? order.inviteCodes
+          : [{ code: p.code, status: order.inviteStatus || 'active', usedByUsername: order.inviteUsedByUsername || '' }];
+        return `<div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end">` + list.map(ic => {
+          if (ic.status === 'used') {
+            const uname = ic.usedByUsername ? esc(ic.usedByUsername) : '账号已注销';
+            return `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="shop-code-box vp-mono" style="opacity:.72">${esc(ic.code)}</span>` +
+              `<span class="vp-badge vp-badge-neutral">已使用</span>` +
+              `<span style="font-size:12px;color:var(--vp-text-muted)">已被 <strong style="color:var(--vp-text)">${uname}</strong> 注册</span></div>`;
+          }
+          if (ic.status === 'expired') {
+            return `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="shop-code-box vp-mono" style="opacity:.6;text-decoration:line-through">${esc(ic.code)}</span>` +
+              `<span class="vp-badge vp-badge-neutral">已过期</span></div>`;
+          }
+          return `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="shop-code-box vp-mono">${esc(ic.code)}</span>` +
+            `<button type="button" class="vp-btn vp-btn-sm" data-copy-link="${esc(ic.code)}">复制邀请链接</button></div>`;
+        }).join('') + `</div>`;
+      }
+      if (order.itemType === 'cdk' && Array.isArray(p.codes) && p.codes.length) {
+        const formattedJoined = p.codes.map(formatCdkText).join('\n\n');
+        const firstPreview = formatCdkText(p.codes[0]).replace(/\s+/g, ' ');
+        return `<span class="shop-cdk-preview vp-mono" title="${esc(firstPreview)}">${esc(firstPreview)}${p.codes.length > 1 ? ` 等${p.codes.length}条` : ''}</span>` +
+          `<button type="button" class="vp-btn vp-btn-sm" data-view-order="${order.id}">查看详情</button>` +
+          `<button type="button" class="vp-btn vp-btn-sm" data-copy-text="${esc(formattedJoined)}" data-copy-msg="✅ 卡密已复制">复制</button>`;
+      }
+      if (p.delivery) {
+        const formatted = formatCdkText(p.delivery);
+        const preview = formatted.replace(/\s+/g, ' ');
+        return `<span class="shop-cdk-preview vp-mono" title="${esc(preview)}">${esc(preview)}</span>` +
+          `<button type="button" class="vp-btn vp-btn-sm" data-view-order="${order.id}">查看详情</button>` +
+          `<button type="button" class="vp-btn vp-btn-sm" data-copy-text="${esc(formatted)}" data-copy-msg="✅ 内容已复制">复制</button>`;
+      }
+      if (order.itemType === 'farm_seed') {
+        return `<span style="font-size:12px;color:var(--vp-text-muted)">已入背包 · ${esc(p.cropEmoji || '')} ${esc(p.cropName || '')} ×${esc(order.qty)}</span>`;
+      }
+      return '';
+    }
+
+    async function loadOrders(page = 1) {
+      ordersPage = page;
+      const listEl = document.getElementById('shop-orders-list');
+      const pagerEl = document.getElementById('shop-orders-pager');
+      try {
+        const res = await fetch(`/api/shop/orders?page=${page}&pageSize=8`, { cache: 'no-store' });
+        const data = await res.json();
+        const rows = data.rows || [];
+        orderCache.clear();
+        rows.forEach(r => orderCache.set(String(r.id), r));
+        if (rows.length === 0) {
+          listEl.innerHTML = '<div style="font-size:13px;color:var(--vp-text-faint);text-align:center;padding:18px">暂无兑换记录</div>';
+          pagerEl.innerHTML = '';
+          return;
+        }
+        listEl.innerHTML = rows.map(r => `
+          <div class="shop-order-row">
+            <div style="min-width:0;flex:1">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <strong style="font-size:13.5px;color:#1d1d1f">${esc(r.itemName)} × ${esc(r.qty)}</strong>
+                ${orderStatusBadge(r.status)}
+                <span class="vp-mono" style="font-size:12px;color:#b45309;font-weight:600">${r.totalPriceGb > 0 ? `-${esc(r.totalPriceGb)} GB` : '免费'}</span>
+              </div>
+              <div style="font-size:11px;color:var(--vp-text-faint);margin-top:3px" class="vp-mono">
+                ${esc(r.orderNo)} · ${esc(fmtShTime(r.createdAt))}
+              </div>
+              ${r.adminNote ? `<div style="font-size:11.5px;color:var(--vp-text-muted);margin-top:3px">备注：${esc(r.adminNote)}</div>` : ''}
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              ${renderOrderPayload(r)}
+            </div>
+          </div>
+        `).join('');
+        bindCopyButtons(listEl);
+        listEl.querySelectorAll('[data-view-order]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const o = orderCache.get(String(btn.dataset.viewOrder));
+            if (!o) return;
+            const p = o.payload || {};
+            let html = `<div>订单号：<span class="vp-mono" style="font-weight:600">${esc(o.orderNo)}</span></div>` +
+              `<div style="margin-top:4px">商品：<strong>${esc(o.itemName)} × ${esc(o.qty)}</strong>` +
+              (o.totalPriceGb > 0 ? `（-${esc(o.totalPriceGb)} GB）` : '（免费）') + `</div>` +
+              `<div style="margin-top:4px;font-size:12px;color:var(--vp-text-faint)">下单时间：${esc(fmtShTime(o.createdAt))}` +
+              (o.fulfilledAt ? ` · 发货时间：${esc(fmtShTime(o.fulfilledAt))}` : '') + `</div>` +
+              (o.adminNote ? `<div style="margin-top:6px;font-size:12px;color:var(--vp-text-muted)">备注：${esc(o.adminNote)}</div>` : '');
+            if (o.itemType === 'cdk' && Array.isArray(p.codes) && p.codes.length) {
+              html += `<div style="margin-top:12px;display:flex;flex-direction:column;gap:8px">` +
+                p.codes.map((c, idx) => {
+                  const formatted = formatCdkText(c);
+                  return `<div style="display:flex;flex-direction:column;gap:5px">${p.codes.length > 1 ? `<span style="font-size:11px;color:var(--vp-text-faint)">第 ${idx + 1} 条</span>` : ''}<pre class="shop-cdk-detail vp-mono">${esc(formatted)}</pre><div style="display:flex;justify-content:flex-end"><button type="button" class="vp-btn vp-btn-sm" data-copy-text="${esc(formatted)}" data-copy-msg="✅ 已复制">复制内容</button></div></div>`;
+                }).join('') + `</div>`;
+            } else if (p.delivery) {
+              const formatted = formatCdkText(p.delivery);
+              html += `<div style="margin-top:12px;display:flex;flex-direction:column;gap:6px"><pre class="shop-cdk-detail vp-mono">${esc(formatted)}</pre><div style="display:flex;justify-content:flex-end"><button type="button" class="vp-btn vp-btn-sm" data-copy-text="${esc(formatted)}" data-copy-msg="✅ 已复制">复制内容</button></div></div>`;
+            }
+            openResultModal('🧾 订单详情', html, '');
+          });
+        });
+
+        const totalPages = Math.max(1, Math.ceil((data.total || 0) / (data.pageSize || 8)));
+        if (totalPages <= 1) {
+          pagerEl.innerHTML = '';
+        } else {
+          pagerEl.innerHTML = `
+            <button type="button" class="vp-btn vp-btn-sm" id="shop-ord-prev" ${page <= 1 ? 'disabled' : ''}>上一页</button>
+            <span class="vp-mono" style="font-size:12px;color:var(--vp-text-muted)">${page} / ${totalPages}</span>
+            <button type="button" class="vp-btn vp-btn-sm" id="shop-ord-next" ${page >= totalPages ? 'disabled' : ''}>下一页</button>
+          `;
+          document.getElementById('shop-ord-prev')?.addEventListener('click', () => loadOrders(page - 1));
+          document.getElementById('shop-ord-next')?.addEventListener('click', () => loadOrders(page + 1));
+        }
+      } catch (_) {
+        listEl.innerHTML = '<div style="font-size:13px;color:#be123c;text-align:center;padding:18px">加载失败，请重试</div>';
+      }
+    }
+
+    document.getElementById('btn-refresh-orders')?.addEventListener('click', () => loadOrders(ordersPage));
+
+    updateStats();
+    renderItems();
+    loadOrders(1);
+  </script>
+
+<%- include('partials/foot') %>

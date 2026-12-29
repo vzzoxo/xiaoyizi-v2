@@ -1,0 +1,140 @@
+<%- include('partials/head', { title: '管理后台' }) %>
+  <%
+    const _allNodes = (typeof nodes !== 'undefined' && Array.isArray(nodes)) ? nodes : [];
+    const _totalNodes = _allNodes.length;
+    const _healthyNodes = _allNodes.filter(n => n && n.is_active && !(n.remark && (String(n.remark).includes('被墙') || String(n.remark).includes('离线')))).length;
+  %>
+
+  <!-- 悬浮胶囊顶栏（Vision Pearl · 02 Bento 管理台） -->
+  <div class="vp-topbar">
+    <nav class="vp-topbar-inner">
+      <div class="vp-brand">
+        <img src="/favicon.svg?v=20261225-logo5" alt="Logo" class="vp-brand-logo-img">
+        <span class="hidden sm:inline">小姨子的后台</span>
+        <span class="vp-badge <%= _healthyNodes === _totalNodes ? 'vp-badge-ok' : 'vp-badge-warn' %> vp-mono"><span class="vp-pulse"></span> <%= _healthyNodes %>/<%= _totalNodes %> 节点</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <a href="/" class="vp-btn vp-btn-sm">返回面板</a>
+        <form method="POST" action="/auth/logout" style="display:inline;margin:0"><input type="hidden" name="_csrf" value="<%= csrfToken %>"><button type="submit" class="vp-btn vp-btn-sm">退出</button></form>
+      </div>
+    </nav>
+  </div>
+
+  <div class="vp-shell" style="padding-top:16px">
+    <!-- 顶部 Bento 核心指标概览条 -->
+    <section class="vp-kpi-grid-4">
+      <div class="vp-card" style="padding:16px 18px">
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--vp-text-faint)">
+          <span>实时在线用户</span><span class="vp-pulse"></span>
+        </div>
+        <div id="admin-total-online-kpi" class="vp-mono" style="font-size:28px;font-weight:700;letter-spacing:-0.03em;margin-top:6px;color:#1d1d1f"><%= typeof totalOnlineUsers !== 'undefined' ? totalOnlineUsers : 0 %></div>
+      </div>
+      <div class="vp-card" style="padding:16px 18px">
+        <div style="font-size:12px;color:var(--vp-text-faint)">节点在线健康</div>
+        <div class="vp-mono" style="font-size:28px;font-weight:700;letter-spacing:-0.03em;margin-top:6px;color:#1d1d1f">
+          <%= _healthyNodes %> <span style="font-size:15px;font-weight:500;color:var(--vp-text-faint)">/ <%= _totalNodes %></span>
+        </div>
+      </div>
+      <div class="vp-card" style="padding:16px 18px">
+        <div style="font-size:12px;color:var(--vp-text-faint)">今日全站流量</div>
+        <div class="vp-mono" style="font-size:26px;font-weight:700;letter-spacing:-0.03em;margin-top:6px;color:#1d1d1f"><%= formatBytes((todayTraffic?.total_up || 0) + (todayTraffic?.total_down || 0)) %></div>
+      </div>
+      <div class="vp-card" style="padding:16px 18px">
+        <div style="font-size:12px;color:var(--vp-text-faint)">注册用户 / TG 已绑</div>
+        <div class="vp-mono" style="font-size:28px;font-weight:700;letter-spacing:-0.03em;margin-top:6px;color:#1d1d1f">
+          <%= typeof userCount !== 'undefined' ? userCount : 0 %> <span style="font-size:15px;font-weight:500;color:var(--vp-text-faint)">/ <%= typeof tgBoundUserCount !== 'undefined' ? tgBoundUserCount : 0 %></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Apple 分段式毛玻璃 Tab 导航 -->
+    <style nonce="<%= nonce %>">
+      .tab-bar .tab-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .tab-bar .tab-btn .tab-ico {
+        width: 15px;
+        height: 15px;
+        flex-shrink: 0;
+        opacity: 0.72;
+        transition: opacity 0.14s ease;
+      }
+      .tab-bar .tab-btn:hover .tab-ico,
+      .tab-bar .tab-btn.active .tab-ico {
+        opacity: 1;
+      }
+    </style>
+    <div>
+      <div class="sm:hidden mb-2">
+        <label style="font-size:11px;color:var(--vp-text-faint);display:block;margin-bottom:4px">快速切换功能</label>
+        <select id="tab-select" class="w-full px-3 py-2 rounded-2xl border text-sm" style="background:rgba(255,255,255,0.75);border-color:rgba(29,29,31,0.12);color:#1d1d1f">
+          <optgroup label="核心">
+            <option value="nodes">节点</option>
+            <option value="users">用户</option>
+            <option value="shop">商品</option>
+            <option value="tickets">工单</option>
+            <option value="traffic">流量</option>
+          </optgroup>
+          <optgroup label="监控">
+            <option value="logs">日志</option>
+            <option value="abuse">安全</option>
+          </optgroup>
+          <optgroup label="配置">
+            <option value="notify">TG/通知</option>
+            <option value="aws">AWS</option>
+            <option value="settings">设置</option>
+            <option value="backup">备份</option>
+          </optgroup>
+        </select>
+      </div>
+      <div class="relative hidden sm:block vp-tab-scroll-wrap">
+        <div class="flex gap-1 overflow-x-auto scrollbar-hide tab-bar" style="-webkit-overflow-scrolling:touch" role="tablist" aria-label="后台功能标签">
+          <button class="tab-btn active text-sm px-3.5 sm:px-4 py-2 transition whitespace-nowrap" data-tab="nodes" role="tab" aria-selected="true" aria-controls="tab-panel-nodes" id="tab-btn-nodes"><svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3.5 12h17"/></svg><span>节点</span></button>
+          <button class="tab-btn text-sm px-3.5 sm:px-4 py-2 transition whitespace-nowrap" data-tab="users" role="tab" aria-selected="false" aria-controls="tab-panel-users" id="tab-btn-users"><svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9.5" cy="8.5" r="3.5"/><path d="M3 19.5a6.5 6.5 0 0 1 13 0"/><path d="M16.5 6a3 3 0 0 1 0 5.6"/><path d="M17.5 13.8a5.5 5.5 0 0 1 3.5 5.2"/></svg><span>用户</span></button>
+          <button class="tab-btn text-sm px-3.5 sm:px-4 py-2 transition whitespace-nowrap" data-tab="shop" role="tab" aria-selected="false" aria-controls="tab-panel-shop" id="tab-btn-shop"><svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 7h12l1.1 12a2 2 0 0 1-2 2.2H6.9a2 2 0 0 1-2-2.2L6 7z"/><path d="M9 7a3 3 0 0 1 6 0"/></svg><span>商品</span><span id="admin-shop-badge" class="hidden ml-0.5 px-1.5 py-0.5 text-[10px] rounded-full bg-amber-500 text-white font-semibold">0</span></button>
+          <button class="tab-btn text-sm px-3.5 sm:px-4 py-2 transition whitespace-nowrap" data-tab="tickets" role="tab" aria-selected="false" aria-controls="tab-panel-tickets" id="tab-btn-tickets"><svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/><path d="M8.5 11.5h7"/><path d="M8.5 14.5h4.5"/></svg><span>工单</span><span id="admin-ticket-badge" class="hidden ml-0.5 px-1.5 py-0.5 text-[10px] rounded-full bg-rose-500 text-white font-semibold">0</span></button>
+          <button class="tab-btn text-sm px-3.5 sm:px-4 py-2 transition whitespace-nowrap" data-tab="traffic" role="tab" aria-selected="false" aria-controls="tab-panel-traffic" id="tab-btn-traffic"><svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5h16"/><rect x="5.5" y="12" width="3" height="5" rx="0.8"/><rect x="10.5" y="8" width="3" height="9" rx="0.8"/><rect x="15.5" y="4.5" width="3" height="12.5" rx="0.8"/></svg><span>流量</span></button>
+          <span class="hidden sm:block w-px my-2 mx-1 flex-shrink-0" style="background:rgba(29,29,31,0.1)"></span>
+          <button class="tab-btn text-sm px-3.5 sm:px-4 py-2 transition whitespace-nowrap" data-tab="logs" role="tab" aria-selected="false" aria-controls="tab-panel-logs" id="tab-btn-logs"><svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="3.5" width="14" height="17" rx="2.5"/><path d="M8.5 8.5h7M8.5 12h7M8.5 15.5h4.5"/></svg><span>日志</span></button>
+          <button class="tab-btn text-sm px-3.5 sm:px-4 py-2 transition whitespace-nowrap" data-tab="abuse" role="tab" aria-selected="false" aria-controls="tab-panel-abuse" id="tab-btn-abuse"><svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7.5 3v5.5c0 4.6-3.1 8.5-7.5 9.8-4.4-1.3-7.5-5.2-7.5-9.8V6L12 3z"/><path d="M9 12l2 2 4-4"/></svg><span>安全</span></button>
+          <span class="hidden sm:block w-px my-2 mx-1 flex-shrink-0" style="background:rgba(29,29,31,0.1)"></span>
+          <button class="tab-btn text-sm px-3.5 sm:px-4 py-2 transition whitespace-nowrap" data-tab="notify" role="tab" aria-selected="false" aria-controls="tab-panel-notify" id="tab-btn-notify"><svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.5 3.5L10.5 14.5"/><path d="M21.5 3.5L14.5 21l-4-6.5L4 10.5l17.5-7z"/></svg><span>TG/通知</span></button>
+          <button class="tab-btn text-sm px-3.5 sm:px-4 py-2 transition whitespace-nowrap" data-tab="aws" role="tab" aria-selected="false" aria-controls="tab-panel-aws" id="tab-btn-aws"><svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 18.5h11a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7.6 8.8 4.2 4.2 0 0 0 6.5 18.5z"/></svg><span>AWS</span></button>
+          <button class="tab-btn text-sm px-3.5 sm:px-4 py-2 transition whitespace-nowrap" data-tab="settings" role="tab" aria-selected="false" aria-controls="tab-panel-settings" id="tab-btn-settings"><svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>设置</span></button>
+          <button class="tab-btn text-sm px-3.5 sm:px-4 py-2 transition whitespace-nowrap" data-tab="backup" role="tab" aria-selected="false" aria-controls="tab-panel-backup" id="tab-btn-backup"><svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="6" rx="7.5" ry="3"/><path d="M4.5 6v6c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V6"/><path d="M4.5 12v6c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3v-6"/></svg><span>备份</span></button>
+        </div>
+      </div>
+    </div>
+
+    <main>
+      <%- include('partials/admin-nodes') %>
+      <%- include('partials/admin-sections') %>
+      <%- include('partials/admin-traffic') %>
+      <%- include('partials/admin-backup') %>
+      <%- include('partials/admin-tickets') %>
+      <%- include('partials/admin-shop') %>
+    </main>
+  </div>
+
+  <script src="/js/chart.umd.min.js"></script>
+  <script src="/js/admin/utils.js"></script>
+  <script src="/js/admin/core.js"></script>
+  <script src="/js/admin/aws.js?v=20261213-aws3"></script>
+  <script src="/js/admin/traffic.js"></script>
+  <script src="/js/admin/users.js?v=20260601-nodeloc-default-group"></script>
+  <script src="/js/admin/logs.js?v=20261225-logs1"></script>
+  <script src="/js/admin/substats.js"></script>
+  <script src="/js/admin/notify.js?v=20261222-tgmerge1"></script>
+  <script src="/js/admin/tickets.js?v=20261222-tk3"></script>
+  <script src="/js/admin/shop.js?v=20261225-shop7"></script>
+  <script src="/js/pw-toggle.js?v=20261229-pw1"></script>
+  <script nonce="<%= nonce %>">
+    const tabSelect = document.getElementById('tab-select');
+    if (tabSelect) tabSelect.addEventListener('change', (e) => switchTab(e.target.value));
+    document.querySelectorAll('.tab-btn[data-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+  </script>
+<%- include('partials/foot') %>

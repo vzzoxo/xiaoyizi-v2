@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>登录 - 小姨子的诱惑</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=20261225-logo5">
+  <link rel="alternate icon" href="/favicon.ico?v=20261225-logo5">
+  <link rel="stylesheet" href="/css/tailwind.min.css">
+  <link rel="stylesheet" href="/css/vision-pearl.css?v=20261229-pw1">
+</head>
+<body class="vp-theme">
+  <div class="vp-auth-stage">
+    <div class="vp-auth-bento">
+      <!-- 左侧 Bento 品牌展示卡 -->
+      <section class="vp-auth-card vp-auth-side-hide" style="display:flex;flex-direction:column;justify-content:space-between;background:rgba(255,255,255,0.42)">
+        <div>
+          <div style="display:flex;align-items:center;gap:11px">
+            <img src="/favicon.svg?v=20261225-logo5" alt="Logo" class="vp-brand-logo-img" style="width:40px;height:40px;border-radius:11px">
+            <strong style="font-size:17px;letter-spacing:-0.02em;color:#1d1d1f">小姨子的诱惑</strong>
+          </div>
+          <% const _q = (typeof quote !== 'undefined' && quote) ? quote : { line1: '保持热爱', line2: '奔赴下一程山海', body: '慢慢来，比较快。不必急于一时去追赶别人的节奏，把眼前的每一件小事做好，时间自会给你温柔而笃定的答案。', tag1: '星光不负赶路人', tag2: '岁岁常欢愉' }; %>
+          <h2 style="margin:26px 0 12px;font-size:29px;line-height:1.28;letter-spacing:-0.03em;color:#1d1d1f"><%= _q.line1 %><br><%= _q.line2 %></h2>
+          <p style="margin:0;font-size:13.5px;line-height:1.78;color:var(--vp-text-muted)">
+            <%= _q.body %>
+          </p>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:26px">
+          <div class="vp-bento-mini-stat">
+            <small>今日寄语</small>
+            <strong style="font-size:14px"><%= _q.tag1 %></strong>
+          </div>
+          <div class="vp-bento-mini-stat">
+            <small>与你共勉</small>
+            <strong style="font-size:14px"><%= _q.tag2 %></strong>
+          </div>
+        </div>
+      </section>
+
+      <!-- 右侧登录表单卡 -->
+      <main class="vp-auth-card" role="main" aria-label="登录">
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:18px">
+          <img src="/favicon.svg?v=20261225-logo5" alt="Logo" class="vp-brand-logo-img" style="width:38px;height:38px;border-radius:11px" aria-hidden="true">
+          <div>
+            <h1 style="margin:0;font-size:22px;font-weight:700;letter-spacing:-0.025em;color:#1d1d1f">欢迎回来</h1>
+            <p style="margin:2px 0 0;font-size:12px;color:var(--vp-text-faint)">登录以继续访问</p>
+          </div>
+        </div>
+
+        <% if (error) { %>
+          <div class="rounded-2xl p-3 mb-5" style="border:1px solid rgba(190,18,60,0.22);background:rgba(190,18,60,0.08)" role="alert">
+            <p style="color:#be123c;font-size:13px;margin:0"><%= error %></p>
+          </div>
+        <% } %>
+        <% if (message) { %>
+          <div class="rounded-2xl p-3 mb-5" style="border:1px solid rgba(21,128,61,0.22);background:rgba(21,128,61,0.08)" role="status">
+            <p style="color:#15803d;font-size:13px;margin:0"><%= message %></p>
+          </div>
+        <% } %>
+
+        <a href="/auth/nodeloc" class="vp-btn vp-btn-primary w-full mb-4" style="padding:11px 18px" role="button">
+          使用 NodeLoc 登录
+        </a>
+        <% if (!nodelocConfigured) { %>
+          <p style="color:#b45309;font-size:12px;margin:0 0 14px;text-align:center">NodeLoc 登录尚未配置，管理员请先设置 OAuth 应用凭据。</p>
+        <% } %>
+        <div style="display:flex;align-items:center;gap:10px;margin:12px 0 16px;font-size:11.5px;color:var(--vp-text-faint)">
+          <span style="flex:1;height:1px;background:var(--vp-border-subtle)"></span>
+          <span>或邮箱登录</span>
+          <span style="flex:1;height:1px;background:var(--vp-border-subtle)"></span>
+        </div>
+
+        <form method="POST" action="/auth/email-login" class="mb-4">
+          <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+          <label style="color:var(--vp-text-muted);font-size:12px;font-weight:500;display:block;margin:0 0 6px 4px">邮箱</label>
+          <div class="vp-auth-input-wrap mb-4">
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.6" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M21.75 6.75v10.5a2.25 2.25 0 01-2.25 2.25h-15a2.25 2.25 0 01-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25m19.5 0v.243a2.25 2.25 0 01-1.07 1.916l-7.5 4.615a2.25 2.25 0 01-2.36 0L3.32 8.91a2.25 2.25 0 01-1.07-1.916V6.75"/></svg>
+            <input type="email" name="email" autocomplete="username" required class="vp-auth-input" placeholder="请输入邮箱">
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin:0 4px 6px">
+            <label style="color:var(--vp-text-muted);font-size:12px;font-weight:500">密码</label>
+            <a href="/auth/forgot-password" style="color:var(--vp-text-faint);font-size:12px;text-decoration:none">忘记密码？</a>
+          </div>
+          <div class="vp-auth-input-wrap mb-6">
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.6" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z"/></svg>
+            <input type="password" name="password" autocomplete="current-password" required class="vp-auth-input" placeholder="请输入密码">
+          </div>
+          <button type="submit" class="vp-btn vp-btn-primary w-full" style="padding:11px 18px">登 录</button>
+        </form>
+      </main>
+    </div>
+  </div>
+  <script src="/js/pw-toggle.js?v=20261229-pw1"></script>
+</body>
+</html>
